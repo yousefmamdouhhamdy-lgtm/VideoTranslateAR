@@ -107,4 +107,27 @@ class AudioAndSttTest {
             com.tarjamah.video.translate.TranslationRouter.isMostlyArabic("Welcome to the video")
         )
     }
+
+    @Test
+    fun defaultSpeechChunkerCapturesQuietSpeech() {
+        val chunker = SpeechChunker()
+        val quietSpeech = ShortArray(1600) { 180 } // 100ms quiet frame (~RMS 180)
+        val silence = ShortArray(1600) { 0 }
+
+        var emitted: ShortArray? = null
+        repeat(8) {
+            emitted = chunker.pushSamples(quietSpeech, quietSpeech.size)
+        }
+        assertNull(emitted)
+
+        for (i in 0 until 6) {
+            val res = chunker.pushSamples(silence, silence.size)
+            if (res != null) {
+                emitted = res
+                break
+            }
+        }
+        assertNotNull(emitted)
+        assertTrue(emitted!!.size >= 9_600)
+    }
 }

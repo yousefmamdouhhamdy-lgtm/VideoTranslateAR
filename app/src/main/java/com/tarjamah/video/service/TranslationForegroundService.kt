@@ -187,6 +187,12 @@ class TranslationForegroundService : Service() {
             return
         }
 
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            record.release()
+            overlay.updateSubtitles("تعذر تهيئة التقاط صوت النظام — جرّب إعادة التشغيل أو وضع الميكروفون", "")
+            return
+        }
+
         audioRecord = record
         val chunkChannel = Channel<ShortArray>(capacity = 3)
         audioChunksChannel = chunkChannel
@@ -315,9 +321,13 @@ class TranslationForegroundService : Service() {
         chunker: SpeechChunker,
         sampleRate: Int
     ) {
+        val sentChunks = java.util.concurrent.atomic.AtomicInteger(0)
+
         sttWorkerJob = serviceScope.launch {
             for (chunk in chunkChannel) {
                 if (!isActive || isPaused) continue
+                val n = sentChunks.incrementAndGet()
+                overlay.updateStatus("⏳ جارٍ التفريغ ($n)…", isPaused)
                 val transcriptResult = whisperClient.transcribeEnglish(
                     samples = chunk,
                     endpoint = prefs.sttEndpoint,
@@ -327,19 +337,53 @@ class TranslationForegroundService : Service() {
                 )
                 transcriptResult.onSuccess { english ->
                     if (english.isNotBlank()) {
+                        // Show captured English immediately while Arabic translates
+                        overlay.updateSubtitles("", english)
                         translateAndDisplay(english)
+                    } else {
+                        overlay.updateStatus("لم يُكتشف كلام إنجليزي (#$n)", isPaused)
                     }
                 }.onFailure { err ->
-                    overlay.updateStatus("خطأ STT: ${err.message?.take(28)}", isPaused)
+                    val shortErr = err.message?.take(60) ?: "فشل الاتصال"
+                    overlay.updateStatus("خطأ STT", isPaused)
+                    overlay.updateSubtitles("خطأ في التفريغ الصوتي: $shortErr", "")
                 }
             }
         }
 
         captureJob = serviceScope.launch(Dispatchers.IO) {
             val frame = ShortArray(1600) // 100ms frames at 16kHz
+            var silentFrames = 0
+            var warnedSilence = false
+            var lastMeterUpdate = 0L
+
             while (isActive) {
                 val read = record.read(frame, 0, frame.size)
                 if (read > 0 && !isPaused) {
+                    val rms = SpeechChunker.computeRms(frame, read)
+                    val now = System.currentTimeMillis()
+
+                    if (rms < 5.0) {
+                        silentFrames++
+                        if (silentFrames >= 40 && !warnedSilence && sentChunks.get() == 0) {
+                            warnedSilence = true
+                            val msg = if (activeMode == MODE_INTERNAL_AUDIO) {
+                                "لا يصل صوت للنظام — ارفع الصوت أو جرّب وضع الميكروفون (بعض المواقع/DRM تمنع الالتقاط)"
+                            } else {
+                                "الميكروفون صامت — تأكد من رفع صوت الفيديو أو صلاحية المايك"
+                            }
+                            overlay.updateStatus("لا يوجد صوت مُلتقط", isPaused)
+                            overlay.updateSubtitles(msg, "")
+                        }
+                    } else {
+                        silentFrames = 0
+                        warnedSilence = false
+                        if (rms >= 90.0 && (now - lastMeterUpdate) > 1500L) {
+                            lastMeterUpdate = now
+                            overlay.updateStatus("🔊 يلتقط صوتًا (${rms.toInt()})…", isPaused)
+                        }
+                    }
+
                     val readyChunk = chunker.pushSamples(frame, read)
                     if (readyChunk != null) {
                         chunkChannel.trySend(readyChunk)
