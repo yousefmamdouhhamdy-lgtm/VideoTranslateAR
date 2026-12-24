@@ -1,0 +1,127 @@
+package com.tarjamah.video.ui
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.widget.SeekBar
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import com.tarjamah.video.data.AppPreferences
+import com.tarjamah.video.databinding.ActivitySettingsBinding
+import com.tarjamah.video.service.TranslationForegroundService
+
+class SettingsActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivitySettingsBinding
+    private lateinit var prefs: AppPreferences
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivitySettingsBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        prefs = AppPreferences(this)
+        loadValues()
+        setupListeners()
+    }
+
+    private fun loadValues() {
+        binding.etSttApiKey.setText(prefs.sttApiKey)
+        binding.etSttEndpoint.setText(prefs.sttEndpoint)
+        binding.etSttModel.setText(prefs.sttModel)
+
+        binding.etLlmEndpoint.setText(prefs.llmEndpoint)
+        binding.etLlmModel.setText(prefs.llmModel)
+        binding.etLlmApiKey.setText(prefs.llmApiKey)
+
+        if (prefs.translationEngine == AppPreferences.ENGINE_LLM) {
+            binding.rbLlm.isChecked = true
+            binding.layoutLlmFields.visibility = View.VISIBLE
+        } else {
+            binding.rbMlKit.isChecked = true
+            binding.layoutLlmFields.visibility = View.GONE
+        }
+
+        binding.swShowEnglish.isChecked = prefs.showOriginalEnglish
+
+        val fontProgress = (prefs.overlayFontSizeSp - 12f).toInt().coerceIn(0, 18)
+        binding.sbFontSize.progress = fontProgress
+        binding.tvFontSizeLabel.text = "حجم الخط العربي: ${fontProgress + 12}"
+
+        val chunkProgress = (prefs.chunkMaxSeconds - 2).coerceIn(0, 8)
+        binding.sbChunkSeconds.progress = chunkProgress
+        binding.tvChunkLabel.text = "أقصى مدة للمقطع الصوتي: ${chunkProgress + 2} ثوانٍ"
+    }
+
+    private fun setupListeners() {
+        binding.btnBack.setOnClickListener { finish() }
+
+        binding.btnPresetGroq.setOnClickListener {
+            binding.etSttEndpoint.setText(AppPreferences.DEFAULT_GROQ_STT_ENDPOINT)
+            binding.etSttModel.setText(AppPreferences.DEFAULT_GROQ_STT_MODEL)
+            binding.etLlmEndpoint.setText(AppPreferences.DEFAULT_GROQ_LLM_ENDPOINT)
+            binding.etLlmModel.setText(AppPreferences.DEFAULT_GROQ_LLM_MODEL)
+            Toast.makeText(this, "تم ضبط إعدادات Groq", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnPresetOpenAi.setOnClickListener {
+            binding.etSttEndpoint.setText(AppPreferences.DEFAULT_OPENAI_STT_ENDPOINT)
+            binding.etSttModel.setText(AppPreferences.DEFAULT_OPENAI_STT_MODEL)
+            binding.etLlmEndpoint.setText("https://api.openai.com/v1/chat/completions")
+            binding.etLlmModel.setText("gpt-4o-mini")
+            Toast.makeText(this, "تم ضبط إعدادات OpenAI", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.rgTranslationEngine.setOnCheckedChangeListener { _, checkedId ->
+            binding.layoutLlmFields.visibility =
+                if (checkedId == binding.rbLlm.id) View.VISIBLE else View.GONE
+        }
+
+        binding.sbFontSize.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                binding.tvFontSizeLabel.text = "حجم الخط العربي: ${progress + 12}"
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        binding.sbChunkSeconds.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                binding.tvChunkLabel.text = "أقصى مدة للمقطع الصوتي: ${progress + 2} ثوانٍ"
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        binding.btnSave.setOnClickListener { saveAndFinish() }
+    }
+
+    private fun saveAndFinish() {
+        prefs.sttApiKey = binding.etSttApiKey.text.toString()
+        prefs.sttEndpoint = binding.etSttEndpoint.text.toString()
+        prefs.sttModel = binding.etSttModel.text.toString()
+
+        prefs.translationEngine = if (binding.rbLlm.isChecked) {
+            AppPreferences.ENGINE_LLM
+        } else {
+            AppPreferences.ENGINE_MLKIT
+        }
+        prefs.llmEndpoint = binding.etLlmEndpoint.text.toString()
+        prefs.llmModel = binding.etLlmModel.text.toString()
+        prefs.llmApiKey = binding.etLlmApiKey.text.toString()
+
+        prefs.showOriginalEnglish = binding.swShowEnglish.isChecked
+        prefs.overlayFontSizeSp = (binding.sbFontSize.progress + 12).toFloat()
+        prefs.chunkMaxSeconds = binding.sbChunkSeconds.progress + 2
+
+        // Live-refresh floating overlay if service is currently running
+        if (TranslationForegroundService.state.value.isRunning) {
+            startService(Intent(this, TranslationForegroundService::class.java).apply {
+                action = TranslationForegroundService.ACTION_REFRESH_OVERLAY
+            })
+        }
+
+        Toast.makeText(this, "تم حفظ الإعدادات", Toast.LENGTH_SHORT).show()
+        finish()
+    }
+}

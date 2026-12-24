@@ -1,0 +1,42 @@
+<resources>
+    <string name="app_name">مترجم الفيديو</string>
+    <string name="app_subtitle">ترجمة فورية من الإنجليزية إلى العربية لجميع المواقع والتطبيقات</string>
+
+    <string name="status_idle">متوقف</string>
+    <string name="status_listening">جارٍ الاستماع والترجمة…</string>
+    <string name="status_paused">متوقف مؤقتًا</string>
+    <string name="status_capturing_browser">وضع المتصفح الذكي</string>
+
+    <string name="start_internal_audio">تشغيل الترجمة العائمة (صوت النظام)</string>
+    <string name="start_internal_audio_desc">يعمل فوق يوتيوب، كروم، تيك توك، إنستغرام وجميع المواقع</string>
+    <string name="start_mic_mode">تشغيل بوضع الميكروفون (مجاني تمامًا)</string>
+    <string name="start_mic_mode_desc">يلتقط الصوت عبر الميكروفون باستخدام محرك التعرف المدمج بالهاتف</string>
+    <string name="stop_translation">إيقاف الترجمة العائمة</string>
+
+    <string name="open_browser">فتح المتصفح المدمج (مجاني بدون مفتاح)</string>
+    <string name="open_browser_desc">يقرأ ترجمات الفيديو الإنجليزية مباشرة ويترجمها فورًا للعربية بدون إنترنت</string>
+
+    <string name="settings">الإعدادات</string>
+    <string name="permissions_title">الصلاحيات المطلوبة</string>
+    <string name="perm_overlay">الظهور فوق التطبيقات الأخرى</string>
+    <string name="perm_mic">الوصول للميكروفون والتقاط الصوت</string>
+    <string name="perm_notif">إشعارات التحكم بالخدمة</string>
+    <string name="perm_granted">مفعّلة</string>
+    <string name="perm_grant">تفعيل</string>
+
+    <string name="model_title">نموذج الترجمة بدون إنترنت (ML Kit)</string>
+    <string name="model_ready">جاهز للعمل بدون إنترنت</string>
+    <string name="model_downloading">جارٍ تنزيل النموذج…</string>
+    <string name="model_download_btn">تنزيل النموذج (~30 ميجا)</string>
+
+    <string name="notif_channel_name">خدمة ترجمة الفيديو</string>
+    <string name="notif_title">مترجم الفيديو يعمل الآن</string>
+    <string name="notif_pause">إيقاف مؤقت</string>
+    <string name="notif_resume">استئناف</string>
+    <string name="notif_stop">إيقاف</string>
+
+    <string name="overlay_waiting">بانتظار صوت باللغة الإنجليزية…</string>
+    <string name="overlay_waiting_key">أضف مفتاح Whisper/Groq في الإعدادات لترجمة صوت النظام، أو استخدم وضع الميكروفون / المتصفح المدمج مجانًا.</string>
+
+    <string name="note_drm">ملاحظة: بعض تطبيقات البث المحمية بحقوق النشر (مثل Netflix) قد تمنع التقاط الصوت الداخلي من نظام أندرويد. في هذه الحالة استخدم وضع الميكروفون.</string>
+</resources>
