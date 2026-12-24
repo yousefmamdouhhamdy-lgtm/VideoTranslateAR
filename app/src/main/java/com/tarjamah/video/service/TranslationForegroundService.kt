@@ -63,6 +63,9 @@ class TranslationForegroundService : Service() {
     private var sttWorkerJob: Job? = null
     private var micRecognizer: MicSpeechRecognizer? = null
     private var audioChunksChannel: Channel<ShortArray>? = null
+    private val translateSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private var activeTranslateJob: Job? = null
+    private var micPartialDebounceJob: Job? = null
 
     @Volatile
     private var isPaused = false
@@ -252,10 +255,23 @@ class TranslationForegroundService : Service() {
 
         micRecognizer = MicSpeechRecognizer(
             context = this,
-            onTranscript = { text, _ ->
+            onTranscript = { text, isFinal ->
                 if (!isPaused) {
-                    serviceScope.launch {
-                        translateAndDisplay(text)
+                    val cleaned = TranslationRouter.normalizeEnglish(text)
+                    if (cleaned.isEmpty()) return@MicSpeechRecognizer
+                    if (isFinal) {
+                        micPartialDebounceJob?.cancel()
+                        micPartialDebounceJob = null
+                        enqueueTranslate(cleaned)
+                    } else if (cleaned.split(' ').size >= 2) {
+                        // Debounce partial mic results so we don't flood the translator every 100ms
+                        micPartialDebounceJob?.cancel()
+                        micPartialDebounceJob = serviceScope.launch {
+                            kotlinx.coroutines.delay(350L)
+                            if (!isPaused) {
+                                translateAndDisplay(cleaned)
+                            }
+                        }
                     }
                 }
             },
@@ -265,8 +281,22 @@ class TranslationForegroundService : Service() {
         ).also { it.start() }
     }
 
+    private fun enqueueTranslate(englishText: String) {
+        val seq = translateSeq.incrementAndGet()
+        activeTranslateJob?.cancel()
+        activeTranslateJob = serviceScope.launch {
+            translateAndDisplayInternal(englishText, seq)
+        }
+    }
+
     private suspend fun translateAndDisplay(englishText: String) {
+        val seq = translateSeq.incrementAndGet()
+        translateAndDisplayInternal(englishText, seq)
+    }
+
+    private suspend fun translateAndDisplayInternal(englishText: String, seq: Long) {
         val arabic = translator.translate(englishText)
+        if (seq != translateSeq.get()) return
         val displayArabic = arabic.ifBlank { "جارٍ تنزيل نموذج الترجمة العربي…" }
         overlay.updateSubtitles(displayArabic, englishText)
         _state.value = _state.value.copy(
@@ -294,8 +324,14 @@ class TranslationForegroundService : Service() {
         captureJob = null
         sttWorkerJob?.cancel()
         sttWorkerJob = null
+        activeTranslateJob?.cancel()
+        activeTranslateJob = null
+        micPartialDebounceJob?.cancel()
+        micPartialDebounceJob = null
+        translateSeq.incrementAndGet()
         audioChunksChannel?.close()
         audioChunksChannel = null
+        translator.clearContext()
 
         try {
             audioRecord?.stop()

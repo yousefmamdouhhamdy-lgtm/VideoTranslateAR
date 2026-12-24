@@ -3,11 +3,13 @@ package com.tarjamah.video.ui
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -18,7 +20,9 @@ import com.tarjamah.video.browser.CaptionExtractorJs
 import com.tarjamah.video.data.AppPreferences
 import com.tarjamah.video.databinding.ActivityBrowserBinding
 import com.tarjamah.video.translate.TranslationRouter
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 class BrowserActivity : AppCompatActivity() {
 
@@ -28,7 +32,11 @@ class BrowserActivity : AppCompatActivity() {
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
+    @Volatile
     private var lastEnglishLine = ""
+    private val captionSeq = AtomicLong(0L)
+    private var activeTranslateJob: Job? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,23 +67,41 @@ class BrowserActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupWebView() {
+        // Explicit hardware acceleration for smooth HD video decoding & playback
+        binding.webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+
         val ws = binding.webView.settings
         ws.javaScriptEnabled = true
         ws.domStorageEnabled = true
+        ws.databaseEnabled = true
+        ws.cacheMode = WebSettings.LOAD_DEFAULT
         ws.mediaPlaybackRequiresUserGesture = false
         ws.loadWithOverviewMode = true
         ws.useWideViewPort = true
+        ws.setSupportMultipleWindows(false)
         ws.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         ws.builtInZoomControls = true
         ws.displayZoomControls = false
+        ws.safeBrowsingEnabled = true
 
         binding.webView.addJavascriptInterface(CaptionBridge(), "TarjamahBridge")
 
         binding.webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val uri: Uri = request?.url ?: return false
+                val scheme = uri.scheme?.lowercase().orEmpty()
+                // Prevent intent://, vnd.youtube://, market:// redirects from stalling video loading
+                if (scheme == "http" || scheme == "https") {
+                    return false
+                }
+                return true
+            }
+
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 binding.etUrl.setText(url.orEmpty())
                 binding.progressBar.visibility = View.VISIBLE
+                resetCaptionState()
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -83,12 +109,22 @@ class BrowserActivity : AppCompatActivity() {
                 binding.progressBar.visibility = View.GONE
                 view?.evaluateJavascript(CaptionExtractorJs.SCRIPT, null)
             }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (!url.isNullOrBlank()) {
+                    binding.etUrl.setText(url)
+                }
+                // Handle SPA video switches (e.g. clicking a new YouTube video without full reload)
+                resetCaptionState()
+                view?.evaluateJavascript("if (window.__tarjamahReset) window.__tarjamahReset();", null)
+            }
         }
 
         binding.webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 binding.progressBar.progress = newProgress
-                if (newProgress == 100) {
+                if (newProgress >= 100) {
                     binding.progressBar.visibility = View.GONE
                     view?.evaluateJavascript(CaptionExtractorJs.SCRIPT, null)
                 }
@@ -110,6 +146,14 @@ class BrowserActivity : AppCompatActivity() {
                 hideFullscreenView()
             }
         }
+    }
+
+    private fun resetCaptionState() {
+        lastEnglishLine = ""
+        captionSeq.incrementAndGet()
+        activeTranslateJob?.cancel()
+        activeTranslateJob = null
+        translator.clearContext()
     }
 
     private fun setupControls() {
@@ -149,7 +193,7 @@ class BrowserActivity : AppCompatActivity() {
         val normalized = when {
             trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
             trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
-            else -> "https://www.google.com/search?q=" + android.net.Uri.encode(trimmed)
+            else -> "https://www.google.com/search?q=" + Uri.encode(trimmed)
         }
         binding.etUrl.setText(normalized)
         binding.webView.loadUrl(normalized)
@@ -173,13 +217,26 @@ class BrowserActivity : AppCompatActivity() {
     inner class CaptionBridge {
         @JavascriptInterface
         fun onCaption(englishText: String) {
-            val cleaned = englishText.trim()
+            val cleaned = TranslationRouter.normalizeEnglish(englishText)
             if (cleaned.isEmpty() || cleaned == lastEnglishLine) return
             lastEnglishLine = cleaned
+            val seq = captionSeq.incrementAndGet()
 
-            lifecycleScope.launch {
+            // Show original English immediately if enabled, and cancel any stale translation
+            runOnUiThread {
+                if (prefs.showOriginalEnglish && seq == captionSeq.get()) {
+                    binding.tvBrowserEnglish.text = cleaned
+                    binding.tvBrowserEnglish.visibility = View.VISIBLE
+                }
+            }
+
+            activeTranslateJob?.cancel()
+            activeTranslateJob = lifecycleScope.launch {
                 val arabic = translator.translate(cleaned)
+                // Only update UI if this is still the latest caption (prevents out-of-order stale overwrites)
+                if (seq != captionSeq.get()) return@launch
                 runOnUiThread {
+                    if (seq != captionSeq.get()) return@runOnUiThread
                     binding.tvBrowserArabic.text = arabic.ifBlank { "جارٍ تنزيل نموذج الترجمة العربي…" }
                     if (prefs.showOriginalEnglish) {
                         binding.tvBrowserEnglish.text = cleaned
@@ -190,8 +247,20 @@ class BrowserActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        binding.webView.onPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        binding.webView.onResume()
+    }
+
     override fun onDestroy() {
+        activeTranslateJob?.cancel()
         binding.webView.removeJavascriptInterface("TarjamahBridge")
+        binding.webView.stopLoading()
         binding.webView.destroy()
         translator.close()
         super.onDestroy()

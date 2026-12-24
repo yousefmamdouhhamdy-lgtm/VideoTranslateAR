@@ -8,11 +8,14 @@ import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
  * Free, offline on-device English -> Arabic translator powered by Google ML Kit.
+ * Uses a single-flight mutex around model download so concurrent captions never stall or duplicate downloads.
  */
 class MlKitTranslator {
 
@@ -24,6 +27,7 @@ class MlKitTranslator {
     private val translator: Translator = Translation.getClient(options)
     private val modelManager: RemoteModelManager = RemoteModelManager.getInstance()
     private val arabicModel = TranslateRemoteModel.Builder(TranslateLanguage.ARABIC).build()
+    private val downloadMutex = Mutex()
 
     @Volatile
     private var modelReady = false
@@ -39,18 +43,20 @@ class MlKitTranslator {
             }
     }
 
-    suspend fun ensureModelDownloaded(): Result<Unit> = runCatching {
-        if (modelReady) return@runCatching
-        val conditions = DownloadConditions.Builder().build()
-        suspendCancellableCoroutine<Unit> { cont ->
-            translator.downloadModelIfNeeded(conditions)
-                .addOnSuccessListener {
-                    modelReady = true
-                    cont.resume(Unit)
-                }
-                .addOnFailureListener { e ->
-                    cont.resumeWithException(e)
-                }
+    suspend fun ensureModelDownloaded(): Result<Unit> = downloadMutex.withLock {
+        if (modelReady) return@withLock Result.success(Unit)
+        runCatching {
+            val conditions = DownloadConditions.Builder().build()
+            suspendCancellableCoroutine<Unit> { cont ->
+                translator.downloadModelIfNeeded(conditions)
+                    .addOnSuccessListener {
+                        modelReady = true
+                        cont.resume(Unit)
+                    }
+                    .addOnFailureListener { e ->
+                        cont.resumeWithException(e)
+                    }
+            }
         }
     }
 

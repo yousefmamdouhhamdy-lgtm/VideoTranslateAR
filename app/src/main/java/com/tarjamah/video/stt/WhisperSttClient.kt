@@ -71,15 +71,25 @@ class WhisperSttClient(
             "thanks for watching.",
             "thanks for watching!",
             "thank you for watching.",
+            "thank you for watching!",
+            "thank you for listening.",
+            "please subscribe.",
+            "like and subscribe.",
+            "subtitles by",
+            "bye.",
+            "bye",
             "you",
             ".",
             "..."
         )
+        private val BRACKET_NOISE_RE = Regex("""\[(?:music|applause|silence|laughter|blank_audio)\s*]|\((?:music|applause|silence|laughter)\)""", RegexOption.IGNORE_CASE)
 
         fun filterHallucinations(text: String): String {
-            val cleaned = text.trim()
+            val cleaned = text.replace(BRACKET_NOISE_RE, " ").replace(Regex("\\s+"), " ").trim()
             if (cleaned.length < 3) return ""
-            if (cleaned.lowercase() in HALLUCINATION_PHRASES) return ""
+            val lower = cleaned.lowercase()
+            if (lower in HALLUCINATION_PHRASES) return ""
+            if (lower.startsWith("subtitles by") || lower.startsWith("translated by")) return ""
             return cleaned
         }
 

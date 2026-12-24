@@ -76,10 +76,35 @@ class AudioAndSttTest {
     fun hallucinationFilterRemovesCommonWhisperArtifacts() {
         assertEquals("", WhisperSttClient.filterHallucinations("Thank you."))
         assertEquals("", WhisperSttClient.filterHallucinations("Thanks for watching!"))
+        assertEquals("", WhisperSttClient.filterHallucinations("[Music]"))
+        assertEquals("", WhisperSttClient.filterHallucinations("Subtitles by Amara.org"))
         assertEquals("", WhisperSttClient.filterHallucinations(".."))
         assertEquals(
             "Hello everyone, welcome to this video.",
-            WhisperSttClient.filterHallucinations("  Hello everyone, welcome to this video. ")
+            WhisperSttClient.filterHallucinations(" [Music] Hello everyone, welcome to this video. ")
+        )
+    }
+
+    @Test
+    fun llmOutputCleanupStripsThinkTagsAndQuotes() {
+        val raw = "<think>reasoning here</think>\n«مرحباً بكم في الفيديو»"
+        assertEquals(
+            "مرحباً بكم في الفيديو",
+            com.tarjamah.video.translate.LlmTranslatorClient.cleanModelOutput(raw)
+        )
+    }
+
+    @Test
+    fun translationRouterNormalizesNoiseAndDetectsArabic() {
+        assertEquals(
+            "Hello world",
+            com.tarjamah.video.translate.TranslationRouter.normalizeEnglish("[Music] Hello   world ♪")
+        )
+        assertTrue(
+            com.tarjamah.video.translate.TranslationRouter.isMostlyArabic("مرحباً بك في التطبيق")
+        )
+        org.junit.Assert.assertFalse(
+            com.tarjamah.video.translate.TranslationRouter.isMostlyArabic("Welcome to the video")
         )
     }
 }

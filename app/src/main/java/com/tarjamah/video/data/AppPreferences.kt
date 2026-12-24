@@ -85,7 +85,7 @@ class AppPreferences(context: Context) {
         const val DEFAULT_OPENAI_STT_MODEL = "whisper-1"
 
         const val DEFAULT_GROQ_LLM_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
-        const val DEFAULT_GROQ_LLM_MODEL = "llama-3.1-8b-instant"
+        const val DEFAULT_GROQ_LLM_MODEL = "llama-3.3-70b-versatile"
 
         private const val KEY_STT_ENDPOINT = "stt_endpoint"
         private const val KEY_STT_API_KEY = "stt_api_key"
