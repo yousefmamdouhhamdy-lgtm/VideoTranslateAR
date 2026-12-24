@@ -98,11 +98,18 @@ class MainActivity : AppCompatActivity() {
 
         binding.cardMicMode.setOnClickListener {
             if (!ensureOverlayAndAudioPermissions()) return@setOnClickListener
-            val intent = Intent(this, TranslationForegroundService::class.java).apply {
-                action = TranslationForegroundService.ACTION_START_MIC
+            if (prefs.sttApiKey.isBlank()) {
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("تنبيه حول إيقاف الفيديو")
+                    .setMessage("محرك التعرف الصوتي المجاني من جوجل يستحوذ على تركيز الصوت في أندرويد مما قد يوقف الفيديو تلقائيًا.\n\nلتشغيل الترجمة بدون إيقاف الفيديو أبدًا، أضف مفتاح Groq المجاني في الإعدادات (سيدعم صوت النظام والميكروفون بدون إيقاف الفيديو).")
+                    .setPositiveButton("تشغيل على أي حال") { _, _ -> startMicService() }
+                    .setNegativeButton("فتح الإعدادات") { _, _ ->
+                        startActivity(Intent(this, SettingsActivity::class.java))
+                    }
+                    .show()
+            } else {
+                startMicService()
             }
-            ContextCompat.startForegroundService(this, intent)
-            Toast.makeText(this, "تم تشغيل وضع الميكروفون المجاني", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnStopService.setOnClickListener {
@@ -122,6 +129,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnDownloadModel.setOnClickListener { downloadOfflineModel() }
+    }
+
+    private fun startMicService() {
+        val intent = Intent(this, TranslationForegroundService::class.java).apply {
+            action = TranslationForegroundService.ACTION_START_MIC
+        }
+        ContextCompat.startForegroundService(this, intent)
+        val msg = if (prefs.sttApiKey.isNotBlank()) {
+            "تم تشغيل الميكروفون (بدون إيقاف الفيديو)"
+        } else {
+            "تم تشغيل وضع الميكروفون المجاني"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
     private fun observeServiceState() {

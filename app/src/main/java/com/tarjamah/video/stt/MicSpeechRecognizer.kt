@@ -89,7 +89,7 @@ class MicSpeechRecognizer(
         }
     }
 
-    private fun scheduleRestart(delayMs: Long = 250L) {
+    private fun scheduleRestart(delayMs: Long = 1000L) {
         mainHandler.postDelayed({
             if (isRunning && !isPaused) {
                 startListeningInternal()
@@ -107,8 +107,8 @@ class MicSpeechRecognizer(
         override fun onError(error: Int) {
             when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> scheduleRestart(200L)
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> scheduleRestart(700L)
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> scheduleRestart(900L)
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> scheduleRestart(1500L)
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                     onErrorStatus("يرجى منح صلاحية الميكروفون")
                     isRunning = false
@@ -116,9 +116,9 @@ class MicSpeechRecognizer(
                 SpeechRecognizer.ERROR_NETWORK,
                 SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
                     onErrorStatus("مشكلة في الاتصال بخدمة التعرف الصوتي، جارٍ إعادة المحاولة…")
-                    scheduleRestart(1500L)
+                    scheduleRestart(2500L)
                 }
-                else -> scheduleRestart(600L)
+                else -> scheduleRestart(1200L)
             }
         }
 
@@ -129,7 +129,7 @@ class MicSpeechRecognizer(
                 onTranscript(text, true)
             }
             lastPartial = ""
-            scheduleRestart(150L)
+            scheduleRestart(750L)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {

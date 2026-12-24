@@ -67,9 +67,11 @@ class BrowserActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupWebView() {
-        // Explicit hardware acceleration for smooth HD video decoding & playback
-        binding.webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // Keep screen on during video playback
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        // Rely on Activity-level hardware acceleration instead of forcing LAYER_TYPE_HARDWARE
+        // directly on WebView (which can stall/pause HTML5 video surfaces on Adreno GPUs).
         val ws = binding.webView.settings
         ws.javaScriptEnabled = true
         ws.domStorageEnabled = true
@@ -247,14 +249,16 @@ class BrowserActivity : AppCompatActivity() {
         }
     }
 
-    override fun onPause() {
-        binding.webView.onPause()
-        super.onPause()
+    override fun onStart() {
+        super.onStart()
+        binding.webView.onResume()
     }
 
-    override fun onResume() {
-        super.onResume()
-        binding.webView.onResume()
+    override fun onStop() {
+        if (!isInMultiWindowMode) {
+            binding.webView.onPause()
+        }
+        super.onStop()
     }
 
     override fun onDestroy() {

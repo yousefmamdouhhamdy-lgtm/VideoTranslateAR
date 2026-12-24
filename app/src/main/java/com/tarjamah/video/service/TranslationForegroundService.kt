@@ -197,41 +197,10 @@ class TranslationForegroundService : Service() {
         )
 
         record.startRecording()
-
-        sttWorkerJob = serviceScope.launch {
-            for (chunk in chunkChannel) {
-                if (!isActive || isPaused) continue
-                val transcriptResult = whisperClient.transcribeEnglish(
-                    samples = chunk,
-                    endpoint = prefs.sttEndpoint,
-                    apiKey = prefs.sttApiKey,
-                    model = prefs.sttModel,
-                    sampleRate = sampleRate
-                )
-                transcriptResult.onSuccess { english ->
-                    if (english.isNotBlank()) {
-                        translateAndDisplay(english)
-                    }
-                }.onFailure { err ->
-                    overlay.updateStatus("خطأ STT: ${err.message?.take(28)}", isPaused)
-                }
-            }
-        }
-
-        captureJob = serviceScope.launch(Dispatchers.IO) {
-            val frame = ShortArray(1600) // 100ms frames at 16kHz
-            while (isActive) {
-                val read = record.read(frame, 0, frame.size)
-                if (read > 0 && !isPaused) {
-                    val readyChunk = chunker.pushSamples(frame, read)
-                    if (readyChunk != null) {
-                        chunkChannel.trySend(readyChunk)
-                    }
-                }
-            }
-        }
+        startCaptureLoops(record, chunkChannel, chunker, sampleRate)
     }
 
+    @SuppressLint("MissingPermission")
     private fun startMicrophoneMode() {
         stopActivePipelines()
         activeMode = MODE_MICROPHONE
@@ -240,12 +209,30 @@ class TranslationForegroundService : Service() {
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
-            buildNotification("وضع الميكروفون المجاني"),
+            buildNotification("وضع الميكروفون"),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         )
 
+        // When a Whisper/Groq API key is available, capture raw PCM via AudioRecord(MIC).
+        // Unlike Android's SpeechRecognizer, AudioRecord does NOT steal audio focus or pause videos!
+        if (prefs.sttApiKey.isNotBlank()) {
+            overlay.show("الميكروفون (بدون إيقاف الفيديو)")
+            overlay.updateSubtitles(getString(R.string.overlay_waiting), "")
+            _state.value = ServiceState(
+                isRunning = true,
+                isPaused = false,
+                mode = activeMode,
+                statusMessage = "الميكروفون نشط (بدون إيقاف الفيديو)"
+            )
+            beginRawMicCapture()
+            return
+        }
+
         overlay.show("الميكروفون (مجاني)")
-        overlay.updateSubtitles(getString(R.string.overlay_waiting), "")
+        overlay.updateSubtitles(
+            "تنبيه: محرك جوجل الصوتي قد يوقف الفيديو تلقائيًا. أضف مفتاح Groq المجاني في الإعدادات لمنع التوقف.",
+            ""
+        )
         _state.value = ServiceState(
             isRunning = true,
             isPaused = false,
@@ -279,6 +266,87 @@ class TranslationForegroundService : Service() {
                 overlay.updateStatus(msg, isPaused)
             }
         ).also { it.start() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun beginRawMicCapture() {
+        val sampleRate = 16_000
+        val channelConfig = AudioFormat.CHANNEL_IN_MONO
+        val encoding = AudioFormat.ENCODING_PCM_16BIT
+
+        val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
+            .coerceAtLeast(sampleRate / 2)
+
+        val record = try {
+            AudioRecord(
+                android.media.MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                channelConfig,
+                encoding,
+                minBuf * 2
+            )
+        } catch (e: Exception) {
+            overlay.updateSubtitles("تعذر تشغيل الميكروفون: ${e.message}", "")
+            return
+        }
+
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            record.release()
+            overlay.updateSubtitles("تعذر تهيئة الميكروفون — تحقق من الصلاحية", "")
+            return
+        }
+
+        audioRecord = record
+        val chunkChannel = Channel<ShortArray>(capacity = 3)
+        audioChunksChannel = chunkChannel
+
+        val chunker = SpeechChunker(
+            sampleRate = sampleRate,
+            maxChunkDurationMs = prefs.chunkMaxSeconds * 1000L
+        )
+
+        record.startRecording()
+        startCaptureLoops(record, chunkChannel, chunker, sampleRate)
+    }
+
+    private fun startCaptureLoops(
+        record: AudioRecord,
+        chunkChannel: Channel<ShortArray>,
+        chunker: SpeechChunker,
+        sampleRate: Int
+    ) {
+        sttWorkerJob = serviceScope.launch {
+            for (chunk in chunkChannel) {
+                if (!isActive || isPaused) continue
+                val transcriptResult = whisperClient.transcribeEnglish(
+                    samples = chunk,
+                    endpoint = prefs.sttEndpoint,
+                    apiKey = prefs.sttApiKey,
+                    model = prefs.sttModel,
+                    sampleRate = sampleRate
+                )
+                transcriptResult.onSuccess { english ->
+                    if (english.isNotBlank()) {
+                        translateAndDisplay(english)
+                    }
+                }.onFailure { err ->
+                    overlay.updateStatus("خطأ STT: ${err.message?.take(28)}", isPaused)
+                }
+            }
+        }
+
+        captureJob = serviceScope.launch(Dispatchers.IO) {
+            val frame = ShortArray(1600) // 100ms frames at 16kHz
+            while (isActive) {
+                val read = record.read(frame, 0, frame.size)
+                if (read > 0 && !isPaused) {
+                    val readyChunk = chunker.pushSamples(frame, read)
+                    if (readyChunk != null) {
+                        chunkChannel.trySend(readyChunk)
+                    }
+                }
+            }
+        }
     }
 
     private fun enqueueTranslate(englishText: String) {
