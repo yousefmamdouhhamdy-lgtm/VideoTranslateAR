@@ -34,7 +34,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
@@ -194,7 +196,10 @@ class TranslationForegroundService : Service() {
         }
 
         audioRecord = record
-        val chunkChannel = Channel<ShortArray>(capacity = 3)
+        val chunkChannel = Channel<ShortArray>(
+            capacity = 6,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST
+        )
         audioChunksChannel = chunkChannel
 
         val chunker = SpeechChunker(
@@ -303,7 +308,10 @@ class TranslationForegroundService : Service() {
         }
 
         audioRecord = record
-        val chunkChannel = Channel<ShortArray>(capacity = 3)
+        val chunkChannel = Channel<ShortArray>(
+            capacity = 6,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST
+        )
         audioChunksChannel = chunkChannel
 
         val chunker = SpeechChunker(
@@ -322,31 +330,142 @@ class TranslationForegroundService : Service() {
         sampleRate: Int
     ) {
         val sentChunks = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxMergedSamples = sampleRate * 18
 
         sttWorkerJob = serviceScope.launch {
-            for (chunk in chunkChannel) {
+            var lastRequestAtMs = 0L
+            var lastConfiguredModel = prefs.sttModel
+            var activeModelOverride: String? = null
+            val modelCooldownUntil = HashMap<String, Long>()
+
+            for (initialChunk in chunkChannel) {
                 if (!isActive || isPaused) continue
-                val n = sentChunks.incrementAndGet()
-                overlay.updateStatus("⏳ جارٍ التفريغ ($n)…", isPaused)
-                val transcriptResult = whisperClient.transcribeEnglish(
-                    samples = chunk,
-                    endpoint = prefs.sttEndpoint,
-                    apiKey = prefs.sttApiKey,
-                    model = prefs.sttModel,
-                    sampleRate = sampleRate
-                )
-                transcriptResult.onSuccess { english ->
-                    if (english.isNotBlank()) {
-                        // Show captured English immediately while Arabic translates
-                        overlay.updateSubtitles("", english)
-                        translateAndDisplay(english)
-                    } else {
-                        overlay.updateStatus("لم يُكتشف كلام إنجليزي (#$n)", isPaused)
+
+                var pending: ShortArray? = initialChunk
+                while (pending != null) {
+                    // Drain any queued chunks immediately to reduce request count
+                    while (true) {
+                        val extra = chunkChannel.tryReceive().getOrNull() ?: break
+                        pending = WhisperSttClient.mergeAudioChunks(pending!!, extra, maxMergedSamples)
                     }
-                }.onFailure { err ->
-                    val shortErr = err.message?.take(60) ?: "فشل الاتصال"
-                    overlay.updateStatus("خطأ STT", isPaused)
-                    overlay.updateSubtitles("خطأ في التفريغ الصوتي: $shortErr", "")
+
+                    val endpoint = prefs.sttEndpoint
+                    val configuredModel = prefs.sttModel
+                    if (configuredModel != lastConfiguredModel) {
+                        lastConfiguredModel = configuredModel
+                        activeModelOverride = null
+                        modelCooldownUntil.clear()
+                    }
+
+                    val isGroq = WhisperSttClient.isGroqEndpoint(endpoint)
+                    // Pace Groq requests to <= ~9.6 RPM so we stay under the 10 RPM free-tier cap
+                    val minIntervalMs = if (isGroq) 6_200L else 500L
+
+                    val nowBeforePick = System.currentTimeMillis()
+                    var chosenModel = activeModelOverride ?: configuredModel
+                    if ((modelCooldownUntil[chosenModel] ?: 0L) > nowBeforePick && isGroq) {
+                        val fallback = WhisperSttClient.fallbackGroqModel(chosenModel)
+                        if (fallback != null && (modelCooldownUntil[fallback] ?: 0L) <= nowBeforePick) {
+                            chosenModel = fallback
+                            activeModelOverride = fallback
+                        }
+                    }
+
+                    val modelReadyAt = modelCooldownUntil[chosenModel] ?: 0L
+                    val paceReadyAt = if (lastRequestAtMs > 0L) lastRequestAtMs + minIntervalMs else 0L
+                    val waitUntil = maxOf(modelReadyAt, paceReadyAt)
+
+                    // If both models are on a long cooldown (e.g., daily/hourly limit), avoid looping stale audio
+                    val initialWaitMs = waitUntil - System.currentTimeMillis()
+                    if (initialWaitMs > 120_000L) {
+                        val waitText = WhisperSttClient.formatWaitAr(initialWaitMs)
+                        overlay.updateStatus("حد الطلبات (429)", isPaused)
+                        overlay.updateSubtitles(
+                            "تم إيقاف الإرسال مؤقتًا بسبب حد Groq — إعادة المحاولة بعد $waitText",
+                            ""
+                        )
+                        pending = null
+                        break
+                    }
+
+                    // Wait for pacing / short rate-limit cooldown while merging incoming speech
+                    var lastCountdownSec = -1L
+                    while (isActive && !isPaused) {
+                        val remainingMs = waitUntil - System.currentTimeMillis()
+                        if (remainingMs <= 0L) break
+                        if (modelReadyAt > paceReadyAt) {
+                            val sec = (remainingMs + 999L) / 1000L
+                            if (sec != lastCountdownSec) {
+                                lastCountdownSec = sec
+                                overlay.updateStatus("⏳ تهدئة حد Groq (${sec}ث)…", isPaused)
+                            }
+                        }
+                        val step = remainingMs.coerceAtMost(500L)
+                        delay(step)
+                        val extra = chunkChannel.tryReceive().getOrNull()
+                        if (extra != null) {
+                            pending = WhisperSttClient.mergeAudioChunks(pending!!, extra, maxMergedSamples)
+                        }
+                    }
+
+                    if (!isActive || isPaused) break
+                    val chunkToSend = pending ?: break
+                    val n = sentChunks.incrementAndGet()
+                    overlay.updateStatus("⏳ جارٍ التفريغ ($n)…", isPaused)
+
+                    val transcriptResult = whisperClient.transcribeEnglish(
+                        samples = chunkToSend,
+                        endpoint = endpoint,
+                        apiKey = prefs.sttApiKey,
+                        model = chosenModel,
+                        sampleRate = sampleRate
+                    )
+                    lastRequestAtMs = System.currentTimeMillis()
+
+                    var retryWithFallback = false
+                    transcriptResult.onSuccess { english ->
+                        if (english.isNotBlank()) {
+                            // Show captured English immediately while Arabic translates
+                            overlay.updateSubtitles("", english)
+                            translateAndDisplay(english)
+                        } else {
+                            overlay.updateStatus("لم يُكتشف كلام إنجليزي (#$n)", isPaused)
+                        }
+                    }.onFailure { err ->
+                        if (err is WhisperSttClient.SttRateLimitException) {
+                            val now = System.currentTimeMillis()
+                            modelCooldownUntil[chosenModel] = now + err.retryAfterMs
+                            val fallback = if (isGroq) WhisperSttClient.fallbackGroqModel(chosenModel) else null
+                            val fallbackAvailable = fallback != null && (modelCooldownUntil[fallback] ?: 0L) <= now
+
+                            if (fallbackAvailable) {
+                                activeModelOverride = fallback
+                                lastRequestAtMs = 0L
+                                overlay.updateStatus("تبديل تلقائي للنموذج البديل", isPaused)
+                                overlay.updateSubtitles(
+                                    "${err.userMessageAr} — تم التبديل إلى $fallback",
+                                    ""
+                                )
+                                delay(1_200L)
+                                retryWithFallback = true
+                            } else {
+                                overlay.updateStatus("حد الطلبات (429)", isPaused)
+                                overlay.updateSubtitles(err.userMessageAr, "")
+                                if (err.scope == WhisperSttClient.RateLimitScope.MINUTE && err.retryAfterMs <= 90_000L) {
+                                    // Keep current chunk and retry cleanly once the per-minute cooldown expires
+                                    retryWithFallback = true
+                                }
+                            }
+                        } else {
+                            val shortErr = err.message?.take(140) ?: "فشل الاتصال"
+                            overlay.updateStatus("خطأ STT", isPaused)
+                            overlay.updateSubtitles("خطأ في التفريغ الصوتي: $shortErr", "")
+                        }
+                    }
+
+                    if (!retryWithFallback) {
+                        pending = null
+                    }
                 }
             }
         }
@@ -378,7 +497,7 @@ class TranslationForegroundService : Service() {
                     } else {
                         silentFrames = 0
                         warnedSilence = false
-                        if (rms >= 90.0 && (now - lastMeterUpdate) > 1500L) {
+                        if (rms >= 160.0 && (now - lastMeterUpdate) > 1500L) {
                             lastMeterUpdate = now
                             overlay.updateStatus("🔊 يلتقط صوتًا (${rms.toInt()})…", isPaused)
                         }

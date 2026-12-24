@@ -48,9 +48,15 @@ class SettingsActivity : AppCompatActivity() {
         binding.sbFontSize.progress = fontProgress
         binding.tvFontSizeLabel.text = "حجم الخط العربي: ${fontProgress + 12}"
 
-        val chunkProgress = (prefs.chunkMaxSeconds - 2).coerceIn(0, 8)
+        val chunkProgress = (prefs.chunkMaxSeconds - 2).coerceIn(0, 13)
         binding.sbChunkSeconds.progress = chunkProgress
-        binding.tvChunkLabel.text = "أقصى مدة للمقطع الصوتي: ${chunkProgress + 2} ثوانٍ"
+        binding.tvChunkLabel.text = formatChunkLabel(chunkProgress + 2)
+    }
+
+    private fun formatChunkLabel(seconds: Int): String = when {
+        seconds <= 5 -> "أقصى مدة للمقطع الصوتي: $seconds ثوانٍ (قد يتجاوز حد Groq 10/دقيقة)"
+        seconds in 7..10 -> "أقصى مدة للمقطع الصوتي: $seconds ثوانٍ (مناسب لـ Groq)"
+        else -> "أقصى مدة للمقطع الصوتي: $seconds ثوانٍ"
     }
 
     private fun setupListeners() {
@@ -72,6 +78,16 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, "تم ضبط إعدادات OpenAI", Toast.LENGTH_SHORT).show()
         }
 
+        binding.btnModelTurbo.setOnClickListener {
+            binding.etSttModel.setText("whisper-large-v3-turbo")
+            Toast.makeText(this, "تم اختيار whisper-large-v3-turbo", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnModelLargeV3.setOnClickListener {
+            binding.etSttModel.setText("whisper-large-v3")
+            Toast.makeText(this, "تم اختيار whisper-large-v3", Toast.LENGTH_SHORT).show()
+        }
+
         binding.rgTranslationEngine.setOnCheckedChangeListener { _, checkedId ->
             binding.layoutLlmFields.visibility =
                 if (checkedId == binding.rbLlm.id) View.VISIBLE else View.GONE
@@ -87,7 +103,7 @@ class SettingsActivity : AppCompatActivity() {
 
         binding.sbChunkSeconds.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                binding.tvChunkLabel.text = "أقصى مدة للمقطع الصوتي: ${progress + 2} ثوانٍ"
+                binding.tvChunkLabel.text = formatChunkLabel(progress + 2)
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}

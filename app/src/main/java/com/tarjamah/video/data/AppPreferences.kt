@@ -69,8 +69,8 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putFloat(KEY_OVERLAY_ALPHA, value.coerceIn(0.4f, 1.0f)).apply()
 
     var chunkMaxSeconds: Int
-        get() = prefs.getInt(KEY_CHUNK_SECONDS, 4)
-        set(value) = prefs.edit().putInt(KEY_CHUNK_SECONDS, value.coerceIn(2, 10)).apply()
+        get() = prefs.getInt(KEY_CHUNK_SECONDS, DEFAULT_CHUNK_SECONDS)
+        set(value) = prefs.edit().putInt(KEY_CHUNK_SECONDS, value.coerceIn(2, 15)).apply()
 
     val effectiveLlmApiKey: String
         get() = llmApiKey.ifEmpty { sttApiKey }
@@ -86,6 +86,7 @@ class AppPreferences(context: Context) {
 
         const val DEFAULT_GROQ_LLM_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
         const val DEFAULT_GROQ_LLM_MODEL = "llama-3.3-70b-versatile"
+        const val DEFAULT_CHUNK_SECONDS = 8
 
         private const val KEY_STT_ENDPOINT = "stt_endpoint"
         private const val KEY_STT_API_KEY = "stt_api_key"

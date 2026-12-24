@@ -3,7 +3,7 @@
 تطبيق أندرويد (Kotlin) لترجمة الفيديوهات من **الإنجليزية إلى العربية** على **جميع المواقع والتطبيقات** عبر 3 أوضاع متكاملة:
 
 ## 📲 تحميل التطبيق مباشرة للأندرويد
-**[اضغط هنا لتحميل VideoTranslateAR-v1.0.4-arm64-v8a.apk (11.5 MB)](https://raw.githubusercontent.com/yousefmamdouhhamdy-lgtm/VideoTranslateAR/v1.0.4/releases/VideoTranslateAR-v1.0.4-arm64-v8a.apk)**
+**[اضغط هنا لتحميل VideoTranslateAR-v1.0.5-arm64-v8a.apk (11.6 MB)](https://raw.githubusercontent.com/yousefmamdouhhamdy-lgtm/VideoTranslateAR/v1.0.5/releases/VideoTranslateAR-v1.0.5-arm64-v8a.apk)**
 
 (مخصص لأجهزة `arm64-v8a` بنظام Android 10 أو أحدث — بعد التحميل اضغط على الملف لتثبيته)
 

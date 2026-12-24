@@ -130,4 +130,57 @@ class AudioAndSttTest {
         assertNotNull(emitted)
         assertTrue(emitted!!.size >= 9_600)
     }
+
+    @Test
+    fun parsesGroqPerMinuteRateLimitWithTryAgainDuration() {
+        val body = """{"error":{"message":"Rate limit reached for model `whisper-large-v3-turbo` in organization `org_123` service tier `on_demand` on requests per minute (RPM): Limit 10, Used 10, Requested 1. Please try again in 1m12.5s.","type":"requests"}}"""
+        val err = WhisperSttClient.parseRateLimitError(
+            retryAfterHeader = null,
+            rawBody = body,
+            model = "whisper-large-v3-turbo"
+        )
+        assertEquals(WhisperSttClient.RateLimitScope.MINUTE, err.scope)
+        assertEquals(72_500L, err.retryAfterMs)
+        assertTrue(err.userMessageAr.contains("الدقيقة"))
+    }
+
+    @Test
+    fun parsesGroqDailyRateLimitAndUsesRetryAfterHeader() {
+        val body = """{"error":{"message":"Rate limit reached for model `whisper-large-v3-turbo` on requests per day (RPD): Limit 100, Used 100, Requested 1.","type":"requests"}}"""
+        val err = WhisperSttClient.parseRateLimitError(
+            retryAfterHeader = "30",
+            rawBody = body,
+            model = "whisper-large-v3-turbo"
+        )
+        assertEquals(WhisperSttClient.RateLimitScope.DAY, err.scope)
+        assertEquals(30_000L, err.retryAfterMs)
+        assertTrue(err.userMessageAr.contains("اليومي"))
+        assertTrue(err.userMessageAr.contains("whisper-large-v3-turbo"))
+    }
+
+    @Test
+    fun parsesRetryAfterDurationFormats() {
+        assertEquals(6_500L, WhisperSttClient.parseRetryAfterDurationMs("Please try again in 6.5s."))
+        assertEquals(90_000L, WhisperSttClient.parseRetryAfterDurationMs("Please try again in 1m30s."))
+        assertEquals(3_600_000L, WhisperSttClient.parseRetryAfterDurationMs("Please try again in 1h."))
+        assertEquals(500L, WhisperSttClient.parseRetryAfterDurationMs("Please try again in 500ms."))
+    }
+
+    @Test
+    fun fallbackGroqModelSwitchesBetweenTurboAndLargeV3() {
+        assertEquals("whisper-large-v3", WhisperSttClient.fallbackGroqModel("whisper-large-v3-turbo"))
+        assertEquals("whisper-large-v3-turbo", WhisperSttClient.fallbackGroqModel("whisper-large-v3"))
+        assertNull(WhisperSttClient.fallbackGroqModel("whisper-1"))
+        assertTrue(WhisperSttClient.isGroqEndpoint("https://api.groq.com/openai/v1/audio/transcriptions"))
+        org.junit.Assert.assertFalse(WhisperSttClient.isGroqEndpoint("https://api.openai.com/v1/audio/transcriptions"))
+    }
+
+    @Test
+    fun mergeAudioChunksRespectsMaxSamplesKeepingLatest() {
+        val a = shortArrayOf(1, 2, 3, 4)
+        val b = shortArrayOf(5, 6, 7)
+        assertArrayEquals(shortArrayOf(1, 2, 3, 4, 5, 6, 7), WhisperSttClient.mergeAudioChunks(a, b, 10))
+        assertArrayEquals(shortArrayOf(3, 4, 5, 6, 7), WhisperSttClient.mergeAudioChunks(a, b, 5))
+        assertArrayEquals(shortArrayOf(6, 7), WhisperSttClient.mergeAudioChunks(a, b, 2))
+    }
 }
