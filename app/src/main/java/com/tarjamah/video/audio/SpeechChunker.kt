@@ -14,15 +14,17 @@ class SpeechChunker(
     private val maxChunkDurationMs: Long = 8_000L,
     private val trailingSilenceMs: Long = 550L
 ) {
-    private val buffer = ArrayList<Short>(sampleRate * 5)
-    private var hasSpeech = false
-    private var silenceAccumulatorMs = 0L
-
+    private val preRollMax: Int = sampleRate / 4
     private val minSpeechSamples: Int
         get() = (sampleRate * minSpeechDurationMs / 1000L).toInt()
-
     private val maxChunkSamples: Int
         get() = (sampleRate * maxChunkDurationMs / 1000L).toInt()
+
+    // Primitive ShortArray avoids boxing 16,000 Short objects/sec and prevents GC stutter over videos
+    private var buffer = ShortArray(maxOf(sampleRate * 9, preRollMax * 2))
+    private var bufferSize = 0
+    private var hasSpeech = false
+    private var silenceAccumulatorMs = 0L
 
     /**
      * Feeds a PCM16 frame and returns a complete speech chunk if ready, or null otherwise.
@@ -39,25 +41,22 @@ class SpeechChunker(
             silenceAccumulatorMs += frameDurationMs
         } else {
             // Keep a tiny rolling pre-buffer (~250ms) so the first consonant isn't clipped
-            val preRollMax = sampleRate / 4
-            for (i in 0 until count) {
-                buffer.add(samples[i])
-            }
-            if (buffer.size > preRollMax) {
-                buffer.subList(0, buffer.size - preRollMax).clear()
+            appendSamples(samples, count)
+            if (bufferSize > preRollMax) {
+                val drop = bufferSize - preRollMax
+                System.arraycopy(buffer, drop, buffer, 0, preRollMax)
+                bufferSize = preRollMax
             }
             return null
         }
 
-        for (i in 0 until count) {
-            buffer.add(samples[i])
-        }
+        appendSamples(samples, count)
 
         val reachedPause = hasSpeech &&
             silenceAccumulatorMs >= trailingSilenceMs &&
-            buffer.size >= minSpeechSamples
+            bufferSize >= minSpeechSamples
 
-        val reachedMax = hasSpeech && buffer.size >= maxChunkSamples
+        val reachedMax = hasSpeech && bufferSize >= maxChunkSamples
 
         if (reachedPause || reachedMax) {
             return drain()
@@ -66,7 +65,7 @@ class SpeechChunker(
     }
 
     fun flushIfHasSpeech(): ShortArray? {
-        return if (hasSpeech && buffer.size >= minSpeechSamples / 2) {
+        return if (hasSpeech && bufferSize >= minSpeechSamples / 2) {
             drain()
         } else {
             reset()
@@ -75,16 +74,23 @@ class SpeechChunker(
     }
 
     fun reset() {
-        buffer.clear()
+        bufferSize = 0
         hasSpeech = false
         silenceAccumulatorMs = 0L
     }
 
-    private fun drain(): ShortArray {
-        val result = ShortArray(buffer.size)
-        for (i in buffer.indices) {
-            result[i] = buffer[i]
+    private fun appendSamples(samples: ShortArray, count: Int) {
+        val needed = bufferSize + count
+        if (needed > buffer.size) {
+            val newCap = maxOf(needed, buffer.size * 2)
+            buffer = buffer.copyOf(newCap)
         }
+        System.arraycopy(samples, 0, buffer, bufferSize, count)
+        bufferSize = needed
+    }
+
+    private fun drain(): ShortArray {
+        val result = buffer.copyOf(bufferSize)
         reset()
         return result
     }

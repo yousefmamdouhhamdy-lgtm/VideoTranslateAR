@@ -106,10 +106,20 @@
             </LinearLayout>
 
             <TextView
+                android:id="@+id/tvSavedKeysStatus"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="مفتاح API (مشفّر محليًا على هاتفك)"
+                android:layout_marginTop="8dp"
+                android:text="المفاتيح المحفوظة: Gemini — | Groq — | OpenAI —"
+                android:textColor="@color/text_muted"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/tvSttKeyLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="مفتاح API الخاص بالمزوّد المختار (منفصل ومشفّر محليًا)"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 

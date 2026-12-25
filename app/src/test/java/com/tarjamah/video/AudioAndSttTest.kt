@@ -280,4 +280,20 @@ class AudioAndSttTest {
         assertTrue(empty.isFailure)
         assertTrue(empty.exceptionOrNull()!!.message!!.contains("MAX_TOKENS"))
     }
+
+    @Test
+    fun mapsEndpointsToSeparateProviderSlots() {
+        assertEquals(
+            com.tarjamah.video.data.AppPreferences.PROVIDER_GEMINI,
+            com.tarjamah.video.data.AppPreferences.providerForEndpoint("https://generativelanguage.googleapis.com/v1beta/models")
+        )
+        assertEquals(
+            com.tarjamah.video.data.AppPreferences.PROVIDER_GROQ,
+            com.tarjamah.video.data.AppPreferences.providerForEndpoint("https://api.groq.com/openai/v1/audio/transcriptions")
+        )
+        assertEquals(
+            com.tarjamah.video.data.AppPreferences.PROVIDER_OPENAI,
+            com.tarjamah.video.data.AppPreferences.providerForEndpoint("https://api.openai.com/v1/audio/transcriptions")
+        )
+    }
 }

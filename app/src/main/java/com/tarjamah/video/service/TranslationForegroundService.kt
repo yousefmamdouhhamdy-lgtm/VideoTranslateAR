@@ -288,21 +288,25 @@ class TranslationForegroundService : Service() {
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
             .coerceAtLeast(sampleRate / 2)
 
-        val record = try {
-            AudioRecord(
-                android.media.MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                channelConfig,
-                encoding,
-                minBuf * 2
-            )
-        } catch (e: Exception) {
-            overlay.updateSubtitles("تعذر تشغيل الميكروفون: ${e.message}", "")
-            return
+        var record: AudioRecord? = null
+        for (source in intArrayOf(
+            android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            android.media.MediaRecorder.AudioSource.MIC
+        )) {
+            val candidate = try {
+                AudioRecord(source, sampleRate, channelConfig, encoding, minBuf * 2)
+            } catch (_: Exception) {
+                null
+            }
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                record = candidate
+                break
+            } else {
+                candidate?.release()
+            }
         }
 
-        if (record.state != AudioRecord.STATE_INITIALIZED) {
-            record.release()
+        if (record == null) {
             overlay.updateSubtitles("تعذر تهيئة الميكروفون — تحقق من الصلاحية", "")
             return
         }
@@ -321,6 +325,27 @@ class TranslationForegroundService : Service() {
 
         record.startRecording()
         startCaptureLoops(record, chunkChannel, chunker, sampleRate)
+    }
+
+    private fun switchToRawMicFallback() {
+        stopActivePipelines()
+        activeMode = MODE_MICROPHONE
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification("الميكروفون التلقائي (بدون إيقاف الفيديو)"),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } catch (_: Exception) {
+            // Keep running if OEM restricts changing foreground service type mid-session
+        }
+        _state.value = _state.value.copy(
+            mode = activeMode,
+            statusMessage = "تم التحويل تلقائيًا للميكروفون (بدون إيقاف الفيديو)"
+        )
+        overlay.updateStatus("الميكروفون (تلقائي)", isPaused)
+        beginRawMicCapture()
     }
 
     private fun startCaptureLoops(
@@ -552,13 +577,28 @@ class TranslationForegroundService : Service() {
                         silentFrames++
                         if (silentFrames >= 40 && !warnedSilence && sentChunks.get() == 0) {
                             warnedSilence = true
-                            val msg = if (activeMode == MODE_INTERNAL_AUDIO) {
-                                "لا يصل صوت للنظام — ارفع الصوت أو جرّب وضع الميكروفون (بعض المواقع/DRM تمنع الالتقاط)"
+                            if (activeMode == MODE_INTERNAL_AUDIO && prefs.sttApiKey.isNotBlank()) {
+                                statusHoldUntilMs.set(System.currentTimeMillis() + 6_000L)
+                                overlay.updateStatus("تحويل تلقائي للميكروفون…", isPaused)
+                                overlay.updateSubtitles(
+                                    "لا يصل صوت للنظام (DRM/تطبيق يمنع الالتقاط) — تم التحويل تلقائيًا للميكروفون بدون إيقاف الفيديو",
+                                    ""
+                                )
+                                Handler(Looper.getMainLooper()).post {
+                                    if (activeMode == MODE_INTERNAL_AUDIO && !isPaused) {
+                                        switchToRawMicFallback()
+                                    }
+                                }
+                                break
                             } else {
-                                "الميكروفون صامت — تأكد من رفع صوت الفيديو أو صلاحية المايك"
+                                val msg = if (activeMode == MODE_INTERNAL_AUDIO) {
+                                    "لا يصل صوت للنظام — اختر «الشاشة بالكامل» عند بدء الالتقاط أو ارفع الصوت أو جرّب وضع الميكروفون"
+                                } else {
+                                    "الميكروفون صامت — تأكد من رفع صوت الفيديو أو صلاحية المايك"
+                                }
+                                overlay.updateStatus("لا يوجد صوت مُلتقط", isPaused)
+                                overlay.updateSubtitles(msg, "")
                             }
-                            overlay.updateStatus("لا يوجد صوت مُلتقط", isPaused)
-                            overlay.updateSubtitles(msg, "")
                         }
                     } else {
                         silentFrames = 0

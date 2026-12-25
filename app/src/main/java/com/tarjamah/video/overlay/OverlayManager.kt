@@ -96,13 +96,17 @@ class OverlayManager(
     fun updateSubtitles(arabic: String, english: String) {
         mainHandler.post {
             val b = binding ?: return@post
-            if (arabic.isNotBlank()) {
+            if (arabic.isNotBlank() && b.tvArabicSubtitle.text?.toString() != arabic) {
                 b.tvArabicSubtitle.text = arabic
             }
             if (english.isNotBlank() && prefs.showOriginalEnglish) {
-                b.tvEnglishSubtitle.text = english
-                b.tvEnglishSubtitle.visibility = View.VISIBLE
-            } else if (!prefs.showOriginalEnglish) {
+                if (b.tvEnglishSubtitle.text?.toString() != english) {
+                    b.tvEnglishSubtitle.text = english
+                }
+                if (b.tvEnglishSubtitle.visibility != View.VISIBLE) {
+                    b.tvEnglishSubtitle.visibility = View.VISIBLE
+                }
+            } else if (!prefs.showOriginalEnglish && b.tvEnglishSubtitle.visibility != View.GONE) {
                 b.tvEnglishSubtitle.visibility = View.GONE
             }
         }
@@ -110,15 +114,20 @@ class OverlayManager(
 
     fun updateStatus(text: String, paused: Boolean) {
         mainHandler.post {
+            val pauseChanged = isPaused != paused
             isPaused = paused
             val b = binding ?: return@post
-            b.tvModeLabel.text = text
-            b.statusDot.setBackgroundResource(
-                if (paused) R.drawable.bg_dot_idle else R.drawable.bg_dot_active
-            )
-            b.btnPauseResume.setImageResource(
-                if (paused) R.drawable.ic_play else R.drawable.ic_pause
-            )
+            if (b.tvModeLabel.text?.toString() != text) {
+                b.tvModeLabel.text = text
+            }
+            if (pauseChanged) {
+                b.statusDot.setBackgroundResource(
+                    if (paused) R.drawable.bg_dot_idle else R.drawable.bg_dot_active
+                )
+                b.btnPauseResume.setImageResource(
+                    if (paused) R.drawable.ic_play else R.drawable.ic_pause
+                )
+            }
         }
     }
 

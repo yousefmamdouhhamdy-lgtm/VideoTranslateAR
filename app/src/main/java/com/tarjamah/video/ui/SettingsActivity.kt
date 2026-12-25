@@ -14,6 +14,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySettingsBinding
     private lateinit var prefs: AppPreferences
+    private var activeProvider: String = AppPreferences.PROVIDER_GROQ
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,9 +27,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun loadValues() {
-        binding.etSttApiKey.setText(prefs.sttApiKey)
-        binding.etSttEndpoint.setText(prefs.sttEndpoint)
+        val endpoint = prefs.sttEndpoint
+        activeProvider = AppPreferences.providerForEndpoint(endpoint)
+        binding.etSttEndpoint.setText(endpoint)
         binding.etSttModel.setText(prefs.sttModel)
+        binding.etSttApiKey.setText(prefs.getProviderKey(activeProvider))
 
         binding.etLlmEndpoint.setText(prefs.llmEndpoint)
         binding.etLlmModel.setText(prefs.llmModel)
@@ -50,25 +53,66 @@ class SettingsActivity : AppCompatActivity() {
 
         val chunkProgress = (prefs.chunkMaxSeconds - 2).coerceIn(0, 13)
         binding.sbChunkSeconds.progress = chunkProgress
-        updateModelQuickButtons()
+        updateProviderUi()
         binding.tvChunkLabel.text = formatChunkLabel(chunkProgress + 2)
     }
 
-    private fun isGeminiSelected(): Boolean =
-        binding.etSttEndpoint.text.toString().contains("generativelanguage.googleapis.com", ignoreCase = true)
+    private fun isGeminiSelected(): Boolean = activeProvider == AppPreferences.PROVIDER_GEMINI
 
-    private fun isGroqSelected(): Boolean =
-        binding.etSttEndpoint.text.toString().contains("api.groq.com", ignoreCase = true)
+    private fun isGroqSelected(): Boolean = activeProvider == AppPreferences.PROVIDER_GROQ
 
-    private fun updateModelQuickButtons() {
-        if (isGeminiSelected()) {
-            binding.btnModelTurbo.text = "gemini-helium (الأحدث)"
-            binding.btnModelLargeV3.visibility = View.GONE
-        } else {
-            binding.btnModelTurbo.text = "v3-turbo (أسرع)"
-            binding.btnModelLargeV3.text = "large-v3 (بديل)"
-            binding.btnModelLargeV3.visibility = View.VISIBLE
+    private fun switchProvider(targetProvider: String, endpoint: String, model: String, toastText: String) {
+        // Save the currently displayed key into the PREVIOUS provider's own slot only if it doesn't clearly belong to a different provider
+        val currentTypedKey = binding.etSttApiKey.text.toString().trim()
+        val keyOwner = when {
+            currentTypedKey.startsWith("AIza") -> AppPreferences.PROVIDER_GEMINI
+            currentTypedKey.startsWith("gsk_") -> AppPreferences.PROVIDER_GROQ
+            currentTypedKey.startsWith("sk-") -> AppPreferences.PROVIDER_OPENAI
+            else -> activeProvider
         }
+        if (currentTypedKey.isNotEmpty()) {
+            prefs.setProviderKey(keyOwner, currentTypedKey)
+        } else {
+            prefs.setProviderKey(activeProvider, "")
+        }
+
+        activeProvider = targetProvider
+        binding.etSttEndpoint.setText(endpoint)
+        binding.etSttModel.setText(model)
+        binding.etSttApiKey.setText(prefs.getProviderKey(targetProvider))
+
+        updateProviderUi()
+        binding.tvChunkLabel.text = formatChunkLabel(binding.sbChunkSeconds.progress + 2)
+        Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateProviderUi() {
+        when (activeProvider) {
+            AppPreferences.PROVIDER_GEMINI -> {
+                binding.tvSttKeyLabel.text = "مفتاح Google Gemini API (منفصل عن Groq وOpenAI)"
+                binding.etSttApiKey.hint = "AIza..."
+                binding.btnModelTurbo.text = "gemini-helium (الأحدث)"
+                binding.btnModelLargeV3.visibility = View.GONE
+            }
+            AppPreferences.PROVIDER_OPENAI -> {
+                binding.tvSttKeyLabel.text = "مفتاح OpenAI API (منفصل عن Gemini وGroq)"
+                binding.etSttApiKey.hint = "sk-..."
+                binding.btnModelTurbo.text = "whisper-1"
+                binding.btnModelLargeV3.visibility = View.GONE
+            }
+            else -> {
+                binding.tvSttKeyLabel.text = "مفتاح Groq API (منفصل عن Gemini وOpenAI)"
+                binding.etSttApiKey.hint = "gsk_..."
+                binding.btnModelTurbo.text = "v3-turbo (أسرع)"
+                binding.btnModelLargeV3.text = "large-v3 (بديل)"
+                binding.btnModelLargeV3.visibility = View.VISIBLE
+            }
+        }
+
+        val gemMark = if (prefs.geminiApiKey.isNotBlank()) "✓" else "—"
+        val groqMark = if (prefs.groqApiKey.isNotBlank()) "✓" else "—"
+        val oaiMark = if (prefs.openaiApiKey.isNotBlank()) "✓" else "—"
+        binding.tvSavedKeysStatus.text = "المفاتيح المحفوظة: Gemini $gemMark | Groq $groqMark | OpenAI $oaiMark"
     }
 
     private fun formatChunkLabel(seconds: Int): String = when {
@@ -82,38 +126,41 @@ class SettingsActivity : AppCompatActivity() {
         binding.btnBack.setOnClickListener { finish() }
 
         binding.btnPresetGemini.setOnClickListener {
-            binding.etSttEndpoint.setText(AppPreferences.DEFAULT_GEMINI_STT_ENDPOINT)
-            binding.etSttModel.setText(AppPreferences.DEFAULT_GEMINI_STT_MODEL)
-            updateModelQuickButtons()
-            binding.tvChunkLabel.text = formatChunkLabel(binding.sbChunkSeconds.progress + 2)
-            Toast.makeText(this, "تم ضبط Gemini (${AppPreferences.DEFAULT_GEMINI_STT_MODEL})", Toast.LENGTH_SHORT).show()
+            switchProvider(
+                AppPreferences.PROVIDER_GEMINI,
+                AppPreferences.DEFAULT_GEMINI_STT_ENDPOINT,
+                AppPreferences.DEFAULT_GEMINI_STT_MODEL,
+                "تم التبديل إلى Gemini (${AppPreferences.DEFAULT_GEMINI_STT_MODEL})"
+            )
         }
 
         binding.btnPresetGroq.setOnClickListener {
-            binding.etSttEndpoint.setText(AppPreferences.DEFAULT_GROQ_STT_ENDPOINT)
-            binding.etSttModel.setText(AppPreferences.DEFAULT_GROQ_STT_MODEL)
             binding.etLlmEndpoint.setText(AppPreferences.DEFAULT_GROQ_LLM_ENDPOINT)
             binding.etLlmModel.setText(AppPreferences.DEFAULT_GROQ_LLM_MODEL)
-            updateModelQuickButtons()
-            binding.tvChunkLabel.text = formatChunkLabel(binding.sbChunkSeconds.progress + 2)
-            Toast.makeText(this, "تم ضبط إعدادات Groq", Toast.LENGTH_SHORT).show()
+            switchProvider(
+                AppPreferences.PROVIDER_GROQ,
+                AppPreferences.DEFAULT_GROQ_STT_ENDPOINT,
+                AppPreferences.DEFAULT_GROQ_STT_MODEL,
+                "تم التبديل إلى Groq"
+            )
         }
 
         binding.btnPresetOpenAi.setOnClickListener {
-            binding.etSttEndpoint.setText(AppPreferences.DEFAULT_OPENAI_STT_ENDPOINT)
-            binding.etSttModel.setText(AppPreferences.DEFAULT_OPENAI_STT_MODEL)
             binding.etLlmEndpoint.setText("https://api.openai.com/v1/chat/completions")
             binding.etLlmModel.setText("gpt-4o-mini")
-            updateModelQuickButtons()
-            binding.tvChunkLabel.text = formatChunkLabel(binding.sbChunkSeconds.progress + 2)
-            Toast.makeText(this, "تم ضبط إعدادات OpenAI", Toast.LENGTH_SHORT).show()
+            switchProvider(
+                AppPreferences.PROVIDER_OPENAI,
+                AppPreferences.DEFAULT_OPENAI_STT_ENDPOINT,
+                AppPreferences.DEFAULT_OPENAI_STT_MODEL,
+                "تم التبديل إلى OpenAI"
+            )
         }
 
         binding.btnModelTurbo.setOnClickListener {
-            val model = if (isGeminiSelected()) {
-                AppPreferences.DEFAULT_GEMINI_STT_MODEL
-            } else {
-                AppPreferences.DEFAULT_GROQ_STT_MODEL
+            val model = when (activeProvider) {
+                AppPreferences.PROVIDER_GEMINI -> AppPreferences.DEFAULT_GEMINI_STT_MODEL
+                AppPreferences.PROVIDER_OPENAI -> AppPreferences.DEFAULT_OPENAI_STT_MODEL
+                else -> AppPreferences.DEFAULT_GROQ_STT_MODEL
             }
             binding.etSttModel.setText(model)
             Toast.makeText(this, "تم اختيار $model", Toast.LENGTH_SHORT).show()
@@ -150,9 +197,13 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun saveAndFinish() {
-        prefs.sttApiKey = binding.etSttApiKey.text.toString()
-        prefs.sttEndpoint = binding.etSttEndpoint.text.toString()
+        val typedEndpoint = binding.etSttEndpoint.text.toString().trim()
+        val typedKey = binding.etSttApiKey.text.toString().trim()
+        val provider = AppPreferences.providerForEndpoint(typedEndpoint)
+
+        prefs.sttEndpoint = typedEndpoint
         prefs.sttModel = binding.etSttModel.text.toString()
+        prefs.setProviderKey(provider, typedKey)
 
         prefs.translationEngine = if (binding.rbLlm.isChecked) {
             AppPreferences.ENGINE_LLM
@@ -176,12 +227,12 @@ class SettingsActivity : AppCompatActivity() {
 
         val mismatch = com.tarjamah.video.stt.WhisperSttClient.detectKeyMismatchMessage(
             prefs.sttEndpoint,
-            prefs.sttApiKey
+            typedKey
         )
-        if (mismatch != null && prefs.sttApiKey.isNotBlank()) {
+        if (mismatch != null && typedKey.isNotBlank()) {
             Toast.makeText(this, "تم الحفظ — تنبيه: $mismatch", Toast.LENGTH_LONG).show()
         } else {
-            Toast.makeText(this, "تم حفظ الإعدادات", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "تم حفظ الإعدادات ($provider)", Toast.LENGTH_SHORT).show()
         }
         finish()
     }
