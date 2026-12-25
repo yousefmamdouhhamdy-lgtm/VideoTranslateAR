@@ -241,4 +241,43 @@ class AudioAndSttTest {
         assertEquals("", parsed.english)
         assertNull(parsed.arabic)
     }
+
+    @Test
+    fun detectsApiKeyProviderMismatch() {
+        assertNotNull(
+            WhisperSttClient.detectKeyMismatchMessage(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                "gsk_123456"
+            )
+        )
+        assertNotNull(
+            WhisperSttClient.detectKeyMismatchMessage(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                "AIzaSyTestKey"
+            )
+        )
+        assertNull(
+            WhisperSttClient.detectKeyMismatchMessage(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                "AIzaSyTestKey"
+            )
+        )
+    }
+
+    @Test
+    fun reportsGeminiBlockReasonAndEmptyCandidatesAsFailure() {
+        val blocked = WhisperSttClient.parseGeminiResponseResult(
+            """{"promptFeedback":{"blockReason":"SAFETY"}}""",
+            "gemini-helium"
+        )
+        assertTrue(blocked.isFailure)
+        assertTrue(blocked.exceptionOrNull()!!.message!!.contains("SAFETY"))
+
+        val empty = WhisperSttClient.parseGeminiResponseResult(
+            """{"candidates":[{"finishReason":"MAX_TOKENS"}]}""",
+            "gemini-helium"
+        )
+        assertTrue(empty.isFailure)
+        assertTrue(empty.exceptionOrNull()!!.message!!.contains("MAX_TOKENS"))
+    }
 }

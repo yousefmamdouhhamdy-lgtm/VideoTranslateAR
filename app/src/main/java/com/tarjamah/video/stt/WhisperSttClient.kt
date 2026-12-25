@@ -43,12 +43,25 @@ class WhisperSttClient(
         sampleRate: Int = 16_000
     ): Result<SttTranscript> = withContext(Dispatchers.IO) {
         try {
+            val mismatch = detectKeyMismatchMessage(endpoint, apiKey)
+            if (mismatch != null) {
+                return@withContext Result.failure(IllegalArgumentException(mismatch))
+            }
             val wavBytes = WavEncoder.encodeShortsToWav(samples, sampleRate = sampleRate)
             if (isGeminiEndpoint(endpoint)) {
                 transcribeWithGemini(wavBytes, endpoint, apiKey, model)
             } else {
                 transcribeWithWhisper(wavBytes, endpoint, apiKey, model)
             }
+        } catch (e: java.io.InterruptedIOException) {
+            val provider = when {
+                isGeminiEndpoint(endpoint) -> "Gemini"
+                isGroqEndpoint(endpoint) -> "Groq"
+                else -> "الخادم"
+            }
+            Result.failure(
+                IllegalStateException("انتهت مهلة الاتصال بـ $provider (20 ثانية) — تحقق من سرعة الإنترنت")
+            )
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -97,7 +110,7 @@ class WhisperSttClient(
             if (!response.isSuccessful) {
                 val cleanMsg = extractApiErrorMessage(rawBody)
                 return Result.failure(
-                    IllegalStateException("STT HTTP ${response.code}: ${cleanMsg.take(140)}")
+                    IllegalStateException("STT HTTP ${response.code}: ${cleanMsg.take(160)}")
                 )
             }
             val text = JSONObject(rawBody).optString("text", "").trim()
@@ -118,11 +131,10 @@ class WhisperSttClient(
             .put(
                 JSONObject().put(
                     "text",
-                    "Listen carefully to this English video audio clip. " +
-                        "If there is clear spoken English, respond ONLY with a valid JSON object: " +
-                        "{\"en\":\"exact English transcript\",\"ar\":\"natural, accurate Modern Standard Arabic subtitle translation\"}. " +
-                        "Do not translate literally word-for-word. " +
-                        "If there is only silence, background music, noise, or no English speech, respond ONLY with {\"en\":\"\",\"ar\":\"\"}."
+                    "Listen carefully to this audio clip. " +
+                        "Transcribe any spoken English (even if quiet or with background music) and translate it into natural Modern Standard Arabic. " +
+                        "Respond ONLY with a JSON object: {\"en\":\"exact English transcript\",\"ar\":\"Arabic translation\"}. " +
+                        "If there is truly only silence or pure music with zero spoken words, respond ONLY with {\"en\":\"\",\"ar\":\"\"}."
                 )
             )
             .put(
@@ -134,15 +146,32 @@ class WhisperSttClient(
                 )
             )
 
-        // Note: gemini-helium rejects custom temperature/topK/topP.
-        // MINIMAL thinking gives ultra-low latency for live audio transcription + Arabic translation.
+        val useMinimalThinking = model.trim().equals("gemini-helium", ignoreCase = true) ||
+            model.trim().equals("gemini-3.5-flash-lite", ignoreCase = true)
+
+        val firstResult = executeGeminiCall(url, apiKey, model, parts, thinkingLevel = if (useMinimalThinking) "MINIMAL" else null)
+        // If MINIMAL thinkingConfig is rejected with HTTP 400, automatically retry once without thinkingConfig
+        val errMsg = firstResult.exceptionOrNull()?.message.orEmpty()
+        if (firstResult.isFailure && useMinimalThinking && "HTTP 400" in errMsg &&
+            (errMsg.contains("thinking", ignoreCase = true) || errMsg.contains("MINIMAL", ignoreCase = true))
+        ) {
+            return executeGeminiCall(url, apiKey, model, parts, thinkingLevel = null)
+        }
+        return firstResult
+    }
+
+    private fun executeGeminiCall(
+        url: String,
+        apiKey: String,
+        model: String,
+        parts: JSONArray,
+        thinkingLevel: String?
+    ): Result<SttTranscript> {
         val generationConfig = JSONObject()
             .put("responseMimeType", "application/json")
             .put("maxOutputTokens", 1024)
-        if (model.trim().equals("gemini-helium", ignoreCase = true) ||
-            model.trim().equals("gemini-3.5-flash-lite", ignoreCase = true)
-        ) {
-            generationConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
+        if (!thinkingLevel.isNullOrBlank()) {
+            generationConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
         }
 
         val payload = JSONObject()
@@ -177,11 +206,10 @@ class WhisperSttClient(
             if (!response.isSuccessful) {
                 val cleanMsg = extractApiErrorMessage(rawBody)
                 return Result.failure(
-                    IllegalStateException("Gemini HTTP ${response.code}: ${cleanMsg.take(140)}")
+                    IllegalStateException("Gemini ($model) HTTP ${response.code}: ${cleanMsg.take(160)}")
                 )
             }
-            val parsed = parseGeminiResponseBody(rawBody)
-            return Result.success(parsed)
+            return parseGeminiResponseResult(rawBody, model)
         }
     }
 
@@ -226,6 +254,30 @@ class WhisperSttClient(
         fun isGeminiEndpoint(endpoint: String): Boolean =
             endpoint.contains("generativelanguage.googleapis.com", ignoreCase = true)
 
+        fun detectKeyMismatchMessage(endpoint: String, apiKey: String): String? {
+            val key = apiKey.trim()
+            if (key.isEmpty()) return "لا يوجد مفتاح API — أضف المفتاح من الإعدادات"
+            if (isGeminiEndpoint(endpoint) && key.startsWith("gsk_")) {
+                return "المفتاح المحفوظ خاص بـ Groq (gsk_...) وليس Google Gemini (AIza...) — الصق مفتاح Gemini في الإعدادات"
+            }
+            if (isGeminiEndpoint(endpoint) && key.startsWith("sk-")) {
+                return "المفتاح المحفوظ خاص بـ OpenAI (sk-...) وليس Google Gemini (AIza...) — الصق مفتاح Gemini في الإعدادات"
+            }
+            if (isGroqEndpoint(endpoint) && key.startsWith("AIza")) {
+                return "المفتاح المحفوظ خاص بـ Google Gemini (AIza...) وليس Groq — اضغط زر Gemini في الإعدادات"
+            }
+            if (isGroqEndpoint(endpoint) && key.startsWith("sk-")) {
+                return "المفتاح المحفوظ خاص بـ OpenAI (sk-...) وليس Groq — اضغط زر OpenAI في الإعدادات"
+            }
+            if (endpoint.contains("api.openai.com", ignoreCase = true) && key.startsWith("AIza")) {
+                return "المفتاح المحفوظ خاص بـ Google Gemini (AIza...) وليس OpenAI — اضغط زر Gemini في الإعدادات"
+            }
+            if (endpoint.contains("api.openai.com", ignoreCase = true) && key.startsWith("gsk_")) {
+                return "المفتاح المحفوظ خاص بـ Groq (gsk_...) وليس OpenAI — اضغط زر Groq في الإعدادات"
+            }
+            return null
+        }
+
         fun buildGeminiEndpoint(endpoint: String, model: String): String {
             val cleanModel = model.trim().removePrefix("models/").ifEmpty { "gemini-helium" }
             val trimmed = endpoint.trim().trimEnd('/')
@@ -249,23 +301,44 @@ class WhisperSttClient(
             else -> null
         }
 
-        fun parseGeminiResponseBody(rawBody: String): SttTranscript {
-            val root = JSONObject(rawBody)
-            val candidates = root.optJSONArray("candidates") ?: return SttTranscript("")
-            if (candidates.length() == 0) return SttTranscript("")
-            val parts = candidates.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?: return SttTranscript("")
-
-            val textBuilder = StringBuilder()
-            for (i in 0 until parts.length()) {
-                val part = parts.optJSONObject(i) ?: continue
-                if (part.optBoolean("thought", false)) continue
-                val t = part.optString("text", "")
-                if (t.isNotBlank()) textBuilder.append(t)
+        fun parseGeminiResponseResult(rawBody: String, model: String = "gemini-helium"): Result<SttTranscript> {
+            return try {
+                val root = JSONObject(rawBody)
+                val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+                if (blockReason.isNotBlank()) {
+                    return Result.failure(IllegalStateException("Gemini ($model) حجب الصوت: $blockReason"))
+                }
+                val candidates = root.optJSONArray("candidates")
+                if (candidates == null || candidates.length() == 0) {
+                    return Result.failure(IllegalStateException("Gemini ($model) رجّع ردًا فارغًا: ${rawBody.take(120)}"))
+                }
+                val first = candidates.optJSONObject(0)
+                val finishReason = first?.optString("finishReason").orEmpty()
+                val parts = first?.optJSONObject("content")?.optJSONArray("parts")
+                if (parts == null || parts.length() == 0) {
+                    val reasonLabel = finishReason.ifBlank { "بدون أجزاء نصية" }
+                    return Result.failure(IllegalStateException("Gemini ($model) لم يُرجع نصًا ($reasonLabel)"))
+                }
+                val textBuilder = StringBuilder()
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    if (part.optBoolean("thought", false)) continue
+                    val t = part.optString("text", "")
+                    if (t.isNotBlank()) textBuilder.append(t)
+                }
+                val combined = textBuilder.toString()
+                if (combined.isBlank()) {
+                    val reasonLabel = finishReason.ifBlank { "EMPTY" }
+                    return Result.failure(IllegalStateException("Gemini ($model) رد بدون نص ($reasonLabel)"))
+                }
+                Result.success(parseGeminiTranscriptJson(combined))
+            } catch (e: Exception) {
+                Result.failure(IllegalStateException("تعذر قراءة رد Gemini: ${e.message ?: rawBody.take(100)}"))
             }
-            return parseGeminiTranscriptJson(textBuilder.toString())
+        }
+
+        fun parseGeminiResponseBody(rawBody: String): SttTranscript {
+            return parseGeminiResponseResult(rawBody).getOrDefault(SttTranscript(""))
         }
 
         fun parseGeminiTranscriptJson(rawText: String): SttTranscript {
@@ -400,10 +473,10 @@ class WhisperSttClient(
         }
 
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .callTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
             .build()
     }
 }

@@ -330,6 +330,9 @@ class TranslationForegroundService : Service() {
         sampleRate: Int
     ) {
         val sentChunks = java.util.concurrent.atomic.AtomicInteger(0)
+        val hasTranslatedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+        val sttInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+        val statusHoldUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
         val maxMergedSamples = sampleRate * 18
 
         sttWorkerJob = serviceScope.launch {
@@ -386,6 +389,7 @@ class TranslationForegroundService : Service() {
                     val initialWaitMs = waitUntil - System.currentTimeMillis()
                     if (initialWaitMs > 120_000L) {
                         val waitText = WhisperSttClient.formatWaitAr(initialWaitMs)
+                        statusHoldUntilMs.set(System.currentTimeMillis() + 10_000L)
                         overlay.updateStatus("حد الطلبات (429)", isPaused)
                         overlay.updateSubtitles(
                             "تم إيقاف الإرسال مؤقتًا بسبب حد $providerName — إعادة المحاولة بعد $waitText",
@@ -403,6 +407,7 @@ class TranslationForegroundService : Service() {
                             val sec = (remainingMs + 999L) / 1000L
                             if (sec != lastCountdownSec) {
                                 lastCountdownSec = sec
+                                statusHoldUntilMs.set(System.currentTimeMillis() + 1_500L)
                                 overlay.updateStatus("⏳ تهدئة حد $providerName (${sec}ث)…", isPaused)
                             }
                         }
@@ -417,7 +422,16 @@ class TranslationForegroundService : Service() {
                     if (!isActive || isPaused) break
                     val chunkToSend = pending ?: break
                     val n = sentChunks.incrementAndGet()
-                    overlay.updateStatus("⏳ جارٍ التفريغ ($n)…", isPaused)
+                    sttInFlight.set(true)
+                    val sendStartMs = System.currentTimeMillis()
+                    val chunkSec = chunkToSend.size / sampleRate.toFloat()
+                    overlay.updateStatus("⏳ $providerName (#$n)…", isPaused)
+                    if (!hasTranslatedOnce.get()) {
+                        overlay.updateSubtitles(
+                            "جارٍ إرسال الصوت (${String.format("%.1f", chunkSec)}ث) إلى $providerName ($chosenModel)…",
+                            ""
+                        )
+                    }
 
                     val transcriptResult = whisperClient.transcribeAudio(
                         samples = chunkToSend,
@@ -426,20 +440,25 @@ class TranslationForegroundService : Service() {
                         model = chosenModel,
                         sampleRate = sampleRate
                     )
+                    sttInFlight.set(false)
+                    val elapsedMs = System.currentTimeMillis() - sendStartMs
                     lastRequestAtMs = System.currentTimeMillis()
 
                     var retryWithFallback = false
                     transcriptResult.onSuccess { transcript ->
                         val english = transcript.english
                         val directArabic = transcript.arabic
+                        android.util.Log.i("TarjamahSTT", "$providerName/$chosenModel #$n ok in ${elapsedMs}ms len=${english.length}")
                         if (english.isNotBlank()) {
+                            hasTranslatedOnce.set(true)
+                            statusHoldUntilMs.set(System.currentTimeMillis() + 3_000L)
                             if (!directArabic.isNullOrBlank()) {
                                 // Gemini returned both English and Arabic in one call — display immediately!
                                 overlay.updateSubtitles(directArabic, english)
                                 _state.value = _state.value.copy(
                                     lastEnglish = english,
                                     lastArabic = directArabic,
-                                    statusMessage = "$providerName (نشط)"
+                                    statusMessage = "$providerName (نشط — ${elapsedMs}ms)"
                                 )
                                 overlay.updateStatus("$providerName (نشط)", isPaused)
                             } else {
@@ -448,9 +467,17 @@ class TranslationForegroundService : Service() {
                                 enqueueTranslate(english)
                             }
                         } else {
-                            overlay.updateStatus("لم يُكتشف كلام إنجليزي (#$n)", isPaused)
+                            statusHoldUntilMs.set(System.currentTimeMillis() + 4_000L)
+                            overlay.updateStatus("لم يُكتشف كلام (#$n — $providerName)", isPaused)
+                            if (!hasTranslatedOnce.get()) {
+                                overlay.updateSubtitles(
+                                    "وصل الصوت لـ $providerName بنجاح (${elapsedMs}ms) لكن لم يُكتشف كلام إنجليزي في المقطع #$n",
+                                    ""
+                                )
+                            }
                         }
                     }.onFailure { err ->
+                        android.util.Log.w("TarjamahSTT", "$providerName/$chosenModel #$n failed in ${elapsedMs}ms: ${err.message}")
                         if (err is WhisperSttClient.SttRateLimitException) {
                             val now = System.currentTimeMillis()
                             modelCooldownUntil[chosenModel] = now + err.retryAfterMs
@@ -460,6 +487,7 @@ class TranslationForegroundService : Service() {
                             if (fallbackAvailable) {
                                 activeModelOverride = fallback
                                 lastRequestAtMs = 0L
+                                statusHoldUntilMs.set(System.currentTimeMillis() + 4_000L)
                                 overlay.updateStatus("تبديل تلقائي للنموذج البديل", isPaused)
                                 overlay.updateSubtitles(
                                     "${err.userMessageAr} — تم التبديل إلى $fallback",
@@ -468,6 +496,7 @@ class TranslationForegroundService : Service() {
                                 delay(1_200L)
                                 retryWithFallback = true
                             } else {
+                                statusHoldUntilMs.set(System.currentTimeMillis() + 8_000L)
                                 overlay.updateStatus("حد الطلبات (429)", isPaused)
                                 overlay.updateSubtitles(err.userMessageAr, "")
                                 if (err.scope == WhisperSttClient.RateLimitScope.MINUTE && err.retryAfterMs <= 90_000L) {
@@ -476,8 +505,9 @@ class TranslationForegroundService : Service() {
                                 }
                             }
                         } else {
-                            val shortErr = err.message?.take(140) ?: "فشل الاتصال"
-                            overlay.updateStatus("خطأ STT", isPaused)
+                            val shortErr = err.message?.take(180) ?: "فشل الاتصال"
+                            statusHoldUntilMs.set(System.currentTimeMillis() + 8_000L)
+                            overlay.updateStatus("خطأ $providerName", isPaused)
                             overlay.updateSubtitles("خطأ في التفريغ الصوتي: $shortErr", "")
                         }
                     }
@@ -501,6 +531,7 @@ class TranslationForegroundService : Service() {
                 if (read < 0) {
                     readErrorCount++
                     if (readErrorCount >= 5) {
+                        statusHoldUntilMs.set(System.currentTimeMillis() + 10_000L)
                         overlay.updateStatus("توقف التقاط الصوت", isPaused)
                         overlay.updateSubtitles(
                             "توقف التقاط الصوت من النظام (خطأ $read) — أعد تشغيل الخدمة",
@@ -532,7 +563,8 @@ class TranslationForegroundService : Service() {
                     } else {
                         silentFrames = 0
                         warnedSilence = false
-                        if (rms >= 95.0 && (now - lastMeterUpdate) > 1500L) {
+                        // Never overwrite active STT request progress or recent error/status messages
+                        if (!sttInFlight.get() && now >= statusHoldUntilMs.get() && rms >= 95.0 && (now - lastMeterUpdate) > 2_000L) {
                             lastMeterUpdate = now
                             overlay.updateStatus("🔊 يلتقط صوتًا (${rms.toInt()})…", isPaused)
                         }

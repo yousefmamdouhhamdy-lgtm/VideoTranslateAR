@@ -174,7 +174,15 @@ class SettingsActivity : AppCompatActivity() {
             })
         }
 
-        Toast.makeText(this, "تم حفظ الإعدادات", Toast.LENGTH_SHORT).show()
+        val mismatch = com.tarjamah.video.stt.WhisperSttClient.detectKeyMismatchMessage(
+            prefs.sttEndpoint,
+            prefs.sttApiKey
+        )
+        if (mismatch != null && prefs.sttApiKey.isNotBlank()) {
+            Toast.makeText(this, "تم الحفظ — تنبيه: $mismatch", Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(this, "تم حفظ الإعدادات", Toast.LENGTH_SHORT).show()
+        }
         finish()
     }
 }
