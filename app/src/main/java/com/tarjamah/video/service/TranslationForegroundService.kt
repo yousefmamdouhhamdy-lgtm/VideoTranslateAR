@@ -60,6 +60,8 @@ class TranslationForegroundService : Service() {
     private val whisperClient = WhisperSttClient()
 
     private var mediaProjection: MediaProjection? = null
+    private var mediaProjectionCallback: MediaProjection.Callback? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var audioRecord: AudioRecord? = null
     private var captureJob: Job? = null
     private var sttWorkerJob: Job? = null
@@ -71,7 +73,10 @@ class TranslationForegroundService : Service() {
 
     @Volatile
     private var isPaused = false
+    @Volatile
     private var activeMode = MODE_NONE
+    @Volatile
+    private var isDestroyed = false
 
     override fun onCreate() {
         super.onCreate()
@@ -148,11 +153,15 @@ class TranslationForegroundService : Service() {
             return
         }
         mediaProjection = projection
-        projection.registerCallback(object : MediaProjection.Callback() {
+        val callback = object : MediaProjection.Callback() {
             override fun onStop() {
-                stopSelfSafely()
+                if (mediaProjection === projection && !isDestroyed) {
+                    stopSelfSafely()
+                }
             }
-        }, Handler(Looper.getMainLooper()))
+        }
+        mediaProjectionCallback = callback
+        projection.registerCallback(callback, mainHandler)
 
         beginAudioPlaybackCapture(projection)
     }
@@ -584,8 +593,8 @@ class TranslationForegroundService : Service() {
                                     "لا يصل صوت للنظام (DRM/تطبيق يمنع الالتقاط) — تم التحويل تلقائيًا للميكروفون بدون إيقاف الفيديو",
                                     ""
                                 )
-                                Handler(Looper.getMainLooper()).post {
-                                    if (activeMode == MODE_INTERNAL_AUDIO && !isPaused) {
+                                mainHandler.post {
+                                    if (!isDestroyed && activeMode == MODE_INTERNAL_AUDIO && !isPaused) {
                                         switchToRawMicFallback()
                                     }
                                 }
@@ -649,6 +658,7 @@ class TranslationForegroundService : Service() {
         micRecognizer?.setPaused(isPaused)
         val label = when {
             isPaused -> getString(R.string.status_paused)
+            activeMode == MODE_MICROPHONE && prefs.sttApiKey.isNotBlank() -> "الميكروفون (نشط)"
             activeMode == MODE_MICROPHONE -> "الميكروفون (مجاني)"
             else -> "صوت النظام"
         }
@@ -671,24 +681,32 @@ class TranslationForegroundService : Service() {
         audioChunksChannel = null
         translator.clearContext()
 
-        try {
-            audioRecord?.stop()
-            audioRecord?.release()
-        } catch (_: Exception) {
-        }
+        val oldRecord = audioRecord
         audioRecord = null
-
         try {
-            mediaProjection?.stop()
+            oldRecord?.stop()
+            oldRecord?.release()
         } catch (_: Exception) {
         }
+
+        val oldProjection = mediaProjection
+        val oldCallback = mediaProjectionCallback
         mediaProjection = null
+        mediaProjectionCallback = null
+        try {
+            if (oldCallback != null) {
+                oldProjection?.unregisterCallback(oldCallback)
+            }
+            oldProjection?.stop()
+        } catch (_: Exception) {
+        }
 
         micRecognizer?.stop()
         micRecognizer = null
     }
 
     private fun stopSelfSafely() {
+        mainHandler.removeCallbacksAndMessages(null)
         stopActivePipelines()
         overlay.hide()
         activeMode = MODE_NONE
@@ -742,6 +760,8 @@ class TranslationForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isDestroyed = true
+        mainHandler.removeCallbacksAndMessages(null)
         stopActivePipelines()
         overlay.hide()
         translator.close()
