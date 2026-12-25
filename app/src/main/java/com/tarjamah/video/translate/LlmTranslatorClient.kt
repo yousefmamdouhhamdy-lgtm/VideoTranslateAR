@@ -100,6 +100,7 @@ class LlmTranslatorClient(
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(7, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
             .build()
     }
 }

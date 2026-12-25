@@ -264,7 +264,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvSttKeyBadge.text = "جاهز (${prefs.sttModel})"
             binding.tvSttKeyBadge.setTextColor(getColor(R.color.accent_green))
         } else {
-            binding.tvSttKeyBadge.text = "يحتاج مفتاح Groq أو OpenAI من الإعدادات"
+            binding.tvSttKeyBadge.text = "يحتاج مفتاح Gemini أو Groq أو OpenAI من الإعدادات"
             binding.tvSttKeyBadge.setTextColor(getColor(R.color.accent_amber))
         }
     }

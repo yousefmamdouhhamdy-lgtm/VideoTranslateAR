@@ -9,10 +9,10 @@ import kotlin.math.sqrt
  */
 class SpeechChunker(
     private val sampleRate: Int = 16_000,
-    private val rmsThreshold: Double = 160.0,
-    private val minSpeechDurationMs: Long = 1_100L,
+    private val rmsThreshold: Double = 95.0,
+    private val minSpeechDurationMs: Long = 800L,
     private val maxChunkDurationMs: Long = 8_000L,
-    private val trailingSilenceMs: Long = 600L
+    private val trailingSilenceMs: Long = 550L
 ) {
     private val buffer = ArrayList<Short>(sampleRate * 5)
     private var hasSpeech = false

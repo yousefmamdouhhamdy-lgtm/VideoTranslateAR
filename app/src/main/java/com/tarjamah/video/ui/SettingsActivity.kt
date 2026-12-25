@@ -50,23 +50,52 @@ class SettingsActivity : AppCompatActivity() {
 
         val chunkProgress = (prefs.chunkMaxSeconds - 2).coerceIn(0, 13)
         binding.sbChunkSeconds.progress = chunkProgress
+        updateModelQuickButtons()
         binding.tvChunkLabel.text = formatChunkLabel(chunkProgress + 2)
     }
 
+    private fun isGeminiSelected(): Boolean =
+        binding.etSttEndpoint.text.toString().contains("generativelanguage.googleapis.com", ignoreCase = true)
+
+    private fun isGroqSelected(): Boolean =
+        binding.etSttEndpoint.text.toString().contains("api.groq.com", ignoreCase = true)
+
+    private fun updateModelQuickButtons() {
+        if (isGeminiSelected()) {
+            binding.btnModelTurbo.text = "gemini-helium (الأحدث)"
+            binding.btnModelLargeV3.visibility = View.GONE
+        } else {
+            binding.btnModelTurbo.text = "v3-turbo (أسرع)"
+            binding.btnModelLargeV3.text = "large-v3 (بديل)"
+            binding.btnModelLargeV3.visibility = View.VISIBLE
+        }
+    }
+
     private fun formatChunkLabel(seconds: Int): String = when {
-        seconds <= 5 -> "أقصى مدة للمقطع الصوتي: $seconds ثوانٍ (قد يتجاوز حد Groq 10/دقيقة)"
-        seconds in 7..10 -> "أقصى مدة للمقطع الصوتي: $seconds ثوانٍ (مناسب لـ Groq)"
+        isGeminiSelected() -> "أقصى مدة للمقطع الصوتي: $seconds ثوانٍ (Gemini — تفريغ + ترجمة)"
+        isGroqSelected() && seconds <= 5 -> "أقصى مدة للمقطع الصوتي: $seconds ثوانٍ (قد يتجاوز حد Groq 10/دقيقة)"
+        isGroqSelected() && seconds in 7..10 -> "أقصى مدة للمقطع الصوتي: $seconds ثوانٍ (مناسب لـ Groq)"
         else -> "أقصى مدة للمقطع الصوتي: $seconds ثوانٍ"
     }
 
     private fun setupListeners() {
         binding.btnBack.setOnClickListener { finish() }
 
+        binding.btnPresetGemini.setOnClickListener {
+            binding.etSttEndpoint.setText(AppPreferences.DEFAULT_GEMINI_STT_ENDPOINT)
+            binding.etSttModel.setText(AppPreferences.DEFAULT_GEMINI_STT_MODEL)
+            updateModelQuickButtons()
+            binding.tvChunkLabel.text = formatChunkLabel(binding.sbChunkSeconds.progress + 2)
+            Toast.makeText(this, "تم ضبط Gemini (${AppPreferences.DEFAULT_GEMINI_STT_MODEL})", Toast.LENGTH_SHORT).show()
+        }
+
         binding.btnPresetGroq.setOnClickListener {
             binding.etSttEndpoint.setText(AppPreferences.DEFAULT_GROQ_STT_ENDPOINT)
             binding.etSttModel.setText(AppPreferences.DEFAULT_GROQ_STT_MODEL)
             binding.etLlmEndpoint.setText(AppPreferences.DEFAULT_GROQ_LLM_ENDPOINT)
             binding.etLlmModel.setText(AppPreferences.DEFAULT_GROQ_LLM_MODEL)
+            updateModelQuickButtons()
+            binding.tvChunkLabel.text = formatChunkLabel(binding.sbChunkSeconds.progress + 2)
             Toast.makeText(this, "تم ضبط إعدادات Groq", Toast.LENGTH_SHORT).show()
         }
 
@@ -75,17 +104,25 @@ class SettingsActivity : AppCompatActivity() {
             binding.etSttModel.setText(AppPreferences.DEFAULT_OPENAI_STT_MODEL)
             binding.etLlmEndpoint.setText("https://api.openai.com/v1/chat/completions")
             binding.etLlmModel.setText("gpt-4o-mini")
+            updateModelQuickButtons()
+            binding.tvChunkLabel.text = formatChunkLabel(binding.sbChunkSeconds.progress + 2)
             Toast.makeText(this, "تم ضبط إعدادات OpenAI", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnModelTurbo.setOnClickListener {
-            binding.etSttModel.setText("whisper-large-v3-turbo")
-            Toast.makeText(this, "تم اختيار whisper-large-v3-turbo", Toast.LENGTH_SHORT).show()
+            val model = if (isGeminiSelected()) {
+                AppPreferences.DEFAULT_GEMINI_STT_MODEL
+            } else {
+                AppPreferences.DEFAULT_GROQ_STT_MODEL
+            }
+            binding.etSttModel.setText(model)
+            Toast.makeText(this, "تم اختيار $model", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnModelLargeV3.setOnClickListener {
-            binding.etSttModel.setText("whisper-large-v3")
-            Toast.makeText(this, "تم اختيار whisper-large-v3", Toast.LENGTH_SHORT).show()
+            val model = "whisper-large-v3"
+            binding.etSttModel.setText(model)
+            Toast.makeText(this, "تم اختيار $model", Toast.LENGTH_SHORT).show()
         }
 
         binding.rgTranslationEngine.setOnCheckedChangeListener { _, checkedId ->

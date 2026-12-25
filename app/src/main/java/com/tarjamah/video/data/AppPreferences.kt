@@ -83,6 +83,8 @@ class AppPreferences(context: Context) {
         const val DEFAULT_GROQ_STT_MODEL = "whisper-large-v3-turbo"
         const val DEFAULT_OPENAI_STT_ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"
         const val DEFAULT_OPENAI_STT_MODEL = "whisper-1"
+        const val DEFAULT_GEMINI_STT_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
+        const val DEFAULT_GEMINI_STT_MODEL = "gemini-helium"
 
         const val DEFAULT_GROQ_LLM_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
         const val DEFAULT_GROQ_LLM_MODEL = "llama-3.3-70b-versatile"

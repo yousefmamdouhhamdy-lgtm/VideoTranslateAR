@@ -183,4 +183,62 @@ class AudioAndSttTest {
         assertArrayEquals(shortArrayOf(3, 4, 5, 6, 7), WhisperSttClient.mergeAudioChunks(a, b, 5))
         assertArrayEquals(shortArrayOf(6, 7), WhisperSttClient.mergeAudioChunks(a, b, 2))
     }
+
+    @Test
+    fun buildsGeminiGenerateContentEndpointCorrectly() {
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent",
+            WhisperSttClient.buildGeminiEndpoint(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                "gemini-helium"
+            )
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent",
+            WhisperSttClient.buildGeminiEndpoint(
+                "https://generativelanguage.googleapis.com/v1beta/models/old-model:generateContent",
+                "models/gemini-helium"
+            )
+        )
+        assertTrue(WhisperSttClient.isGeminiEndpoint("https://generativelanguage.googleapis.com/v1beta/models"))
+        assertNull(
+            WhisperSttClient.fallbackModel(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                "gemini-helium"
+            )
+        )
+        assertEquals(
+            "whisper-large-v3",
+            WhisperSttClient.fallbackModel(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                "whisper-large-v3-turbo"
+            )
+        )
+    }
+
+    @Test
+    fun parsesGeminiResponseIgnoringThoughtPartsAndCodeFences() {
+        val raw = """
+            {
+              "candidates": [{
+                "content": {
+                  "parts": [
+                    {"text": "thinking about audio...", "thought": true},
+                    {"text": "```json\n{\"en\":\"Hello everyone, let's begin.\",\"ar\":\"مرحبًا بالجميع، لنبدأ.\"}\n```"}
+                  ]
+                }
+              }]
+            }
+        """.trimIndent()
+        val parsed = WhisperSttClient.parseGeminiResponseBody(raw)
+        assertEquals("Hello everyone, let's begin.", parsed.english)
+        assertEquals("مرحبًا بالجميع، لنبدأ.", parsed.arabic)
+    }
+
+    @Test
+    fun parsesGeminiSilenceResponseAsEmpty() {
+        val parsed = WhisperSttClient.parseGeminiTranscriptJson("""{"en":"","ar":""}""")
+        assertEquals("", parsed.english)
+        assertNull(parsed.arabic)
+    }
 }

@@ -59,7 +59,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="يدعم أي واجهة متوافقة مع OpenAI Whisper مثل Groq (سريع جدًا وبخطة مجانية) أو OpenAI."
+                android:text="يدعم Google Gemini (تفريغ + ترجمة في طلب واحد)، أو Groq، أو OpenAI Whisper."
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -70,6 +70,18 @@
                 android:orientation="horizontal">
 
                 <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnPresetGemini"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="Gemini"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnPresetGroq"
                     style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="0dp"
@@ -78,7 +90,7 @@
                     android:layout_weight="1"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
-                    android:text="ضبط Groq"
+                    android:text="Groq"
                     android:textSize="12sp" />
 
                 <com.google.android.material.button.MaterialButton
@@ -89,7 +101,7 @@
                     android:layout_weight="1"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
-                    android:text="ضبط OpenAI"
+                    android:text="OpenAI"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -107,7 +119,7 @@
                 android:layout_height="44dp"
                 android:layout_marginTop="4dp"
                 android:background="@drawable/bg_overlay_btn"
-                android:hint="gsk_... أو sk-..."
+                android:hint="AIza... أو gsk_... أو sk-..."
                 android:inputType="textPassword"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"

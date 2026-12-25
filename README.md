@@ -3,7 +3,7 @@
 تطبيق أندرويد (Kotlin) لترجمة الفيديوهات من **الإنجليزية إلى العربية** على **جميع المواقع والتطبيقات** عبر 3 أوضاع متكاملة:
 
 ## 📲 تحميل التطبيق مباشرة للأندرويد
-**[اضغط هنا لتحميل VideoTranslateAR-v1.0.5-arm64-v8a.apk (11.6 MB)](https://raw.githubusercontent.com/yousefmamdouhhamdy-lgtm/VideoTranslateAR/v1.0.5/releases/VideoTranslateAR-v1.0.5-arm64-v8a.apk)**
+**[اضغط هنا لتحميل VideoTranslateAR-v1.0.6-arm64-v8a.apk (11.6 MB)](https://raw.githubusercontent.com/yousefmamdouhhamdy-lgtm/VideoTranslateAR/v1.0.6/releases/VideoTranslateAR-v1.0.6-arm64-v8a.apk)**
 
 (مخصص لأجهزة `arm64-v8a` بنظام Android 10 أو أحدث — بعد التحميل اضغط على الملف لتثبيته)
 
@@ -16,7 +16,7 @@
 2. **الترجمة العائمة فوق جميع التطبيقات — صوت النظام (`MediaProjection` + `AudioPlaybackCapture`)**
    - شريط ترجمة عائم قابل للسحب والتصغير والتحكم بحجم الخط وإظهار/إخفاء النص الإنجليزي.
    - يعمل فوق Chrome وYouTube وTikTok وInstagram وأي موقع/تطبيق آخر (Android 10+).
-   - يستخدم محرك STT متوافق مع **OpenAI Whisper / Groq** (`whisper-large-v3-turbo` سريع جدًا وبخطة مجانية).
+   - يدعم 3 مزوّدات من الإعدادات: **Google Gemini (`gemini-helium` — تفريغ + ترجمة في طلب واحد)**، **Groq Whisper**، و**OpenAI Whisper**.
    - *ملاحظة:* بعض تطبيقات البث المحمية بـ DRM (مثل Netflix) قد تمنع التقاط الصوت الداخلي من نظام أندرويد.
 
 3. **الترجمة العائمة — وضع الميكروفون (مجاني بالكامل)**

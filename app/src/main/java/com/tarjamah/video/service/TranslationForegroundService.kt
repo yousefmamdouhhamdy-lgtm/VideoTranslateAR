@@ -358,13 +358,20 @@ class TranslationForegroundService : Service() {
                     }
 
                     val isGroq = WhisperSttClient.isGroqEndpoint(endpoint)
-                    // Pace Groq requests to <= ~9.6 RPM so we stay under the 10 RPM free-tier cap
+                    val isGemini = WhisperSttClient.isGeminiEndpoint(endpoint)
+                    val providerName = when {
+                        isGemini -> "Gemini"
+                        isGroq -> "Groq"
+                        else -> "OpenAI"
+                    }
+                    // Pace Groq requests to <= ~9.6 RPM so we stay under the 10 RPM free-tier cap;
+                    // Gemini and OpenAI paid tiers run fast with minimal pacing.
                     val minIntervalMs = if (isGroq) 6_200L else 500L
 
                     val nowBeforePick = System.currentTimeMillis()
                     var chosenModel = activeModelOverride ?: configuredModel
-                    if ((modelCooldownUntil[chosenModel] ?: 0L) > nowBeforePick && isGroq) {
-                        val fallback = WhisperSttClient.fallbackGroqModel(chosenModel)
+                    if ((modelCooldownUntil[chosenModel] ?: 0L) > nowBeforePick) {
+                        val fallback = WhisperSttClient.fallbackModel(endpoint, chosenModel)
                         if (fallback != null && (modelCooldownUntil[fallback] ?: 0L) <= nowBeforePick) {
                             chosenModel = fallback
                             activeModelOverride = fallback
@@ -375,16 +382,15 @@ class TranslationForegroundService : Service() {
                     val paceReadyAt = if (lastRequestAtMs > 0L) lastRequestAtMs + minIntervalMs else 0L
                     val waitUntil = maxOf(modelReadyAt, paceReadyAt)
 
-                    // If both models are on a long cooldown (e.g., daily/hourly limit), avoid looping stale audio
+                    // If all models are on a long cooldown (e.g., daily/hourly limit), avoid looping stale audio
                     val initialWaitMs = waitUntil - System.currentTimeMillis()
                     if (initialWaitMs > 120_000L) {
                         val waitText = WhisperSttClient.formatWaitAr(initialWaitMs)
                         overlay.updateStatus("حد الطلبات (429)", isPaused)
                         overlay.updateSubtitles(
-                            "تم إيقاف الإرسال مؤقتًا بسبب حد Groq — إعادة المحاولة بعد $waitText",
+                            "تم إيقاف الإرسال مؤقتًا بسبب حد $providerName — إعادة المحاولة بعد $waitText",
                             ""
                         )
-                        pending = null
                         break
                     }
 
@@ -397,7 +403,7 @@ class TranslationForegroundService : Service() {
                             val sec = (remainingMs + 999L) / 1000L
                             if (sec != lastCountdownSec) {
                                 lastCountdownSec = sec
-                                overlay.updateStatus("⏳ تهدئة حد Groq (${sec}ث)…", isPaused)
+                                overlay.updateStatus("⏳ تهدئة حد $providerName (${sec}ث)…", isPaused)
                             }
                         }
                         val step = remainingMs.coerceAtMost(500L)
@@ -413,7 +419,7 @@ class TranslationForegroundService : Service() {
                     val n = sentChunks.incrementAndGet()
                     overlay.updateStatus("⏳ جارٍ التفريغ ($n)…", isPaused)
 
-                    val transcriptResult = whisperClient.transcribeEnglish(
+                    val transcriptResult = whisperClient.transcribeAudio(
                         samples = chunkToSend,
                         endpoint = endpoint,
                         apiKey = prefs.sttApiKey,
@@ -423,11 +429,24 @@ class TranslationForegroundService : Service() {
                     lastRequestAtMs = System.currentTimeMillis()
 
                     var retryWithFallback = false
-                    transcriptResult.onSuccess { english ->
+                    transcriptResult.onSuccess { transcript ->
+                        val english = transcript.english
+                        val directArabic = transcript.arabic
                         if (english.isNotBlank()) {
-                            // Show captured English immediately while Arabic translates
-                            overlay.updateSubtitles("", english)
-                            translateAndDisplay(english)
+                            if (!directArabic.isNullOrBlank()) {
+                                // Gemini returned both English and Arabic in one call — display immediately!
+                                overlay.updateSubtitles(directArabic, english)
+                                _state.value = _state.value.copy(
+                                    lastEnglish = english,
+                                    lastArabic = directArabic,
+                                    statusMessage = "$providerName (نشط)"
+                                )
+                                overlay.updateStatus("$providerName (نشط)", isPaused)
+                            } else {
+                                // Whisper returned English only — show immediately and translate asynchronously
+                                overlay.updateSubtitles("", english)
+                                enqueueTranslate(english)
+                            }
                         } else {
                             overlay.updateStatus("لم يُكتشف كلام إنجليزي (#$n)", isPaused)
                         }
@@ -435,7 +454,7 @@ class TranslationForegroundService : Service() {
                         if (err is WhisperSttClient.SttRateLimitException) {
                             val now = System.currentTimeMillis()
                             modelCooldownUntil[chosenModel] = now + err.retryAfterMs
-                            val fallback = if (isGroq) WhisperSttClient.fallbackGroqModel(chosenModel) else null
+                            val fallback = WhisperSttClient.fallbackModel(endpoint, chosenModel)
                             val fallbackAvailable = fallback != null && (modelCooldownUntil[fallback] ?: 0L) <= now
 
                             if (fallbackAvailable) {
@@ -473,11 +492,27 @@ class TranslationForegroundService : Service() {
         captureJob = serviceScope.launch(Dispatchers.IO) {
             val frame = ShortArray(1600) // 100ms frames at 16kHz
             var silentFrames = 0
+            var readErrorCount = 0
             var warnedSilence = false
             var lastMeterUpdate = 0L
 
             while (isActive) {
                 val read = record.read(frame, 0, frame.size)
+                if (read < 0) {
+                    readErrorCount++
+                    if (readErrorCount >= 5) {
+                        overlay.updateStatus("توقف التقاط الصوت", isPaused)
+                        overlay.updateSubtitles(
+                            "توقف التقاط الصوت من النظام (خطأ $read) — أعد تشغيل الخدمة",
+                            ""
+                        )
+                        break
+                    }
+                    delay(200L)
+                    continue
+                }
+                readErrorCount = 0
+
                 if (read > 0 && !isPaused) {
                     val rms = SpeechChunker.computeRms(frame, read)
                     val now = System.currentTimeMillis()
@@ -497,7 +532,7 @@ class TranslationForegroundService : Service() {
                     } else {
                         silentFrames = 0
                         warnedSilence = false
-                        if (rms >= 160.0 && (now - lastMeterUpdate) > 1500L) {
+                        if (rms >= 95.0 && (now - lastMeterUpdate) > 1500L) {
                             lastMeterUpdate = now
                             overlay.updateStatus("🔊 يلتقط صوتًا (${rms.toInt()})…", isPaused)
                         }

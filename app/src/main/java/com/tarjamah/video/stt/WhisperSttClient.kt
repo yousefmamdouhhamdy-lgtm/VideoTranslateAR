@@ -8,16 +8,24 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 /**
- * Client for OpenAI-compatible Speech-to-Text endpoints
- * (Groq whisper-large-v3-turbo, OpenAI whisper-1, or self-hosted Whisper server).
+ * Client for Speech-to-Text endpoints:
+ * - Google AI Studio / Gemini API (single-request audio transcription + Arabic translation)
+ * - OpenAI-compatible Whisper endpoints (Groq whisper-large-v3-turbo, OpenAI whisper-1, or self-hosted).
  */
 class WhisperSttClient(
     private val httpClient: OkHttpClient = defaultClient()
 ) {
+
+    data class SttTranscript(
+        val english: String,
+        val arabic: String? = null
+    )
 
     suspend fun transcribeEnglish(
         samples: ShortArray,
@@ -25,52 +33,155 @@ class WhisperSttClient(
         apiKey: String,
         model: String,
         sampleRate: Int = 16_000
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = transcribeAudio(samples, endpoint, apiKey, model, sampleRate).map { it.english }
+
+    suspend fun transcribeAudio(
+        samples: ShortArray,
+        endpoint: String,
+        apiKey: String,
+        model: String,
+        sampleRate: Int = 16_000
+    ): Result<SttTranscript> = withContext(Dispatchers.IO) {
         try {
             val wavBytes = WavEncoder.encodeShortsToWav(samples, sampleRate = sampleRate)
-            val body = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart(
-                    "file",
-                    "chunk.wav",
-                    wavBytes.toRequestBody("audio/wav".toMediaType())
-                )
-                .addFormDataPart("model", model)
-                .addFormDataPart("language", "en")
-                .addFormDataPart("response_format", "json")
-                .addFormDataPart("temperature", "0")
-                .build()
-
-            val requestBuilder = Request.Builder()
-                .url(endpoint)
-                .post(body)
-
-            if (apiKey.isNotBlank()) {
-                requestBuilder.header("Authorization", "Bearer $apiKey")
-            }
-
-            httpClient.newCall(requestBuilder.build()).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (response.code == 429) {
-                    return@withContext Result.failure(
-                        parseRateLimitError(
-                            retryAfterHeader = response.header("Retry-After"),
-                            rawBody = rawBody,
-                            model = model
-                        )
-                    )
-                }
-                if (!response.isSuccessful) {
-                    val cleanMsg = extractApiErrorMessage(rawBody)
-                    return@withContext Result.failure(
-                        IllegalStateException("STT HTTP ${response.code}: ${cleanMsg.take(140)}")
-                    )
-                }
-                val text = JSONObject(rawBody).optString("text", "").trim()
-                Result.success(filterHallucinations(text))
+            if (isGeminiEndpoint(endpoint)) {
+                transcribeWithGemini(wavBytes, endpoint, apiKey, model)
+            } else {
+                transcribeWithWhisper(wavBytes, endpoint, apiKey, model)
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private fun transcribeWithWhisper(
+        wavBytes: ByteArray,
+        endpoint: String,
+        apiKey: String,
+        model: String
+    ): Result<SttTranscript> {
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                "file",
+                "chunk.wav",
+                wavBytes.toRequestBody("audio/wav".toMediaType())
+            )
+            .addFormDataPart("model", model)
+            .addFormDataPart("language", "en")
+            .addFormDataPart("response_format", "json")
+            .addFormDataPart("temperature", "0")
+            .build()
+
+        val requestBuilder = Request.Builder()
+            .url(endpoint)
+            .post(body)
+
+        if (apiKey.isNotBlank()) {
+            requestBuilder.header("Authorization", "Bearer $apiKey")
+        }
+
+        val provider = if (isGroqEndpoint(endpoint)) "Groq" else "الخادم"
+        httpClient.newCall(requestBuilder.build()).execute().use { response ->
+            val rawBody = response.body?.string().orEmpty()
+            if (response.code == 429) {
+                return Result.failure(
+                    parseRateLimitError(
+                        retryAfterHeader = response.header("Retry-After"),
+                        rawBody = rawBody,
+                        model = model,
+                        provider = provider
+                    )
+                )
+            }
+            if (!response.isSuccessful) {
+                val cleanMsg = extractApiErrorMessage(rawBody)
+                return Result.failure(
+                    IllegalStateException("STT HTTP ${response.code}: ${cleanMsg.take(140)}")
+                )
+            }
+            val text = JSONObject(rawBody).optString("text", "").trim()
+            return Result.success(SttTranscript(english = filterHallucinations(text)))
+        }
+    }
+
+    private fun transcribeWithGemini(
+        wavBytes: ByteArray,
+        endpoint: String,
+        apiKey: String,
+        model: String
+    ): Result<SttTranscript> {
+        val url = buildGeminiEndpoint(endpoint, model)
+        val base64Audio = Base64.getEncoder().encodeToString(wavBytes)
+
+        val parts = JSONArray()
+            .put(
+                JSONObject().put(
+                    "text",
+                    "Listen carefully to this English video audio clip. " +
+                        "If there is clear spoken English, respond ONLY with a valid JSON object: " +
+                        "{\"en\":\"exact English transcript\",\"ar\":\"natural, accurate Modern Standard Arabic subtitle translation\"}. " +
+                        "Do not translate literally word-for-word. " +
+                        "If there is only silence, background music, noise, or no English speech, respond ONLY with {\"en\":\"\",\"ar\":\"\"}."
+                )
+            )
+            .put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", "audio/wav")
+                        .put("data", base64Audio)
+                )
+            )
+
+        // Note: gemini-helium rejects custom temperature/topK/topP.
+        // MINIMAL thinking gives ultra-low latency for live audio transcription + Arabic translation.
+        val generationConfig = JSONObject()
+            .put("responseMimeType", "application/json")
+            .put("maxOutputTokens", 1024)
+        if (model.trim().equals("gemini-helium", ignoreCase = true) ||
+            model.trim().equals("gemini-3.5-flash-lite", ignoreCase = true)
+        ) {
+            generationConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", "MINIMAL"))
+        }
+
+        val payload = JSONObject()
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", parts)
+                )
+            )
+            .put("generationConfig", generationConfig)
+
+        val request = Request.Builder()
+            .url(url)
+            .header("x-goog-api-key", apiKey)
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val rawBody = response.body?.string().orEmpty()
+            if (response.code == 429) {
+                return Result.failure(
+                    parseRateLimitError(
+                        retryAfterHeader = response.header("Retry-After"),
+                        rawBody = rawBody,
+                        model = model,
+                        provider = "Gemini"
+                    )
+                )
+            }
+            if (!response.isSuccessful) {
+                val cleanMsg = extractApiErrorMessage(rawBody)
+                return Result.failure(
+                    IllegalStateException("Gemini HTTP ${response.code}: ${cleanMsg.take(140)}")
+                )
+            }
+            val parsed = parseGeminiResponseBody(rawBody)
+            return Result.success(parsed)
         }
     }
 
@@ -104,17 +215,78 @@ class WhisperSttClient(
         )
         private val BRACKET_NOISE_RE = Regex("""\[(?:music|applause|silence|laughter|blank_audio)\s*]|\((?:music|applause|silence|laughter)\)""", RegexOption.IGNORE_CASE)
         private val TRY_AGAIN_RE = Regex(
-            """try again in\s+(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?""",
+            """(?:try again|retry)\s+in\s+(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?""",
             RegexOption.IGNORE_CASE
         )
+        private val JSON_FENCE_RE = Regex("""^```(?:json)?\s*|\s*```$""", RegexOption.IGNORE_CASE)
 
         fun isGroqEndpoint(endpoint: String): Boolean =
             endpoint.contains("api.groq.com", ignoreCase = true)
+
+        fun isGeminiEndpoint(endpoint: String): Boolean =
+            endpoint.contains("generativelanguage.googleapis.com", ignoreCase = true)
+
+        fun buildGeminiEndpoint(endpoint: String, model: String): String {
+            val cleanModel = model.trim().removePrefix("models/").ifEmpty { "gemini-helium" }
+            val trimmed = endpoint.trim().trimEnd('/')
+            val modelsIdx = trimmed.indexOf("/models")
+            val base = if (modelsIdx >= 0) {
+                trimmed.substring(0, modelsIdx)
+            } else {
+                trimmed.ifEmpty { "https://generativelanguage.googleapis.com/v1beta" }
+            }
+            return "$base/models/$cleanModel:generateContent"
+        }
+
+        fun fallbackModel(endpoint: String, currentModel: String): String? = when {
+            isGroqEndpoint(endpoint) -> fallbackGroqModel(currentModel)
+            else -> null
+        }
 
         fun fallbackGroqModel(currentModel: String): String? = when (currentModel.trim().lowercase()) {
             "whisper-large-v3-turbo" -> "whisper-large-v3"
             "whisper-large-v3" -> "whisper-large-v3-turbo"
             else -> null
+        }
+
+        fun parseGeminiResponseBody(rawBody: String): SttTranscript {
+            val root = JSONObject(rawBody)
+            val candidates = root.optJSONArray("candidates") ?: return SttTranscript("")
+            if (candidates.length() == 0) return SttTranscript("")
+            val parts = candidates.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+                ?: return SttTranscript("")
+
+            val textBuilder = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.optBoolean("thought", false)) continue
+                val t = part.optString("text", "")
+                if (t.isNotBlank()) textBuilder.append(t)
+            }
+            return parseGeminiTranscriptJson(textBuilder.toString())
+        }
+
+        fun parseGeminiTranscriptJson(rawText: String): SttTranscript {
+            val stripped = rawText.trim().replace(JSON_FENCE_RE, "").trim()
+            if (stripped.isEmpty()) return SttTranscript("")
+            return try {
+                val jsonStart = stripped.indexOf('{')
+                val jsonEnd = stripped.lastIndexOf('}')
+                val jsonStr = if (jsonStart >= 0 && jsonEnd > jsonStart) {
+                    stripped.substring(jsonStart, jsonEnd + 1)
+                } else {
+                    stripped
+                }
+                val obj = JSONObject(jsonStr)
+                val en = filterHallucinations(obj.optString("en", "").trim())
+                val ar = obj.optString("ar", "").trim().takeIf { en.isNotBlank() && it.isNotBlank() }
+                SttTranscript(english = en, arabic = ar)
+            } catch (_: Exception) {
+                val cleaned = filterHallucinations(stripped)
+                SttTranscript(english = cleaned, arabic = null)
+            }
         }
 
         fun extractApiErrorMessage(rawBody: String): String {
@@ -142,7 +314,8 @@ class WhisperSttClient(
         fun parseRateLimitError(
             retryAfterHeader: String?,
             rawBody: String,
-            model: String
+            model: String,
+            provider: String = "Groq"
         ): SttRateLimitException {
             val rawMessage = extractApiErrorMessage(rawBody)
             val lower = rawMessage.lowercase()
@@ -160,15 +333,15 @@ class WhisperSttClient(
                 RateLimitScope.DAY -> 3_600_000L
                 RateLimitScope.HOUR -> 120_000L
                 RateLimitScope.MINUTE -> 15_000L
-                RateLimitScope.UNKNOWN -> 20_000L
+                RateLimitScope.UNKNOWN -> 15_000L
             }).coerceAtLeast(2_000L)
 
             val waitText = formatWaitAr(retryAfterMs)
             val userMessageAr = when (scope) {
-                RateLimitScope.DAY -> "تم استهلاك الحد اليومي لنموذج $model على Groq (يتصفّر الساعة 2 ص بتوقيت مصر)"
+                RateLimitScope.DAY -> "تم استهلاك الحد اليومي لنموذج $model على $provider"
                 RateLimitScope.HOUR -> "تم بلوغ حد الصوت في الساعة لنموذج $model — الانتظار $waitText"
-                RateLimitScope.MINUTE -> "تم بلوغ حد الطلبات في الدقيقة — إعادة المحاولة بعد $waitText"
-                RateLimitScope.UNKNOWN -> "تم بلوغ حد الطلبات (429) — إعادة المحاولة بعد $waitText"
+                RateLimitScope.MINUTE -> "تم بلوغ حد الطلبات في الدقيقة على $provider — إعادة المحاولة بعد $waitText"
+                RateLimitScope.UNKNOWN -> "تم بلوغ حد الطلبات (429) على $provider — إعادة المحاولة بعد $waitText"
             }
 
             return SttRateLimitException(
@@ -230,6 +403,7 @@ class WhisperSttClient(
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
             .build()
     }
 }

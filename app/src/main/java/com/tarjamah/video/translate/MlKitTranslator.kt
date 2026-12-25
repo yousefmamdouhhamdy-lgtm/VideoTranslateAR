@@ -10,6 +10,7 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -47,15 +48,17 @@ class MlKitTranslator {
         if (modelReady) return@withLock Result.success(Unit)
         runCatching {
             val conditions = DownloadConditions.Builder().build()
-            suspendCancellableCoroutine<Unit> { cont ->
-                translator.downloadModelIfNeeded(conditions)
-                    .addOnSuccessListener {
-                        modelReady = true
-                        cont.resume(Unit)
-                    }
-                    .addOnFailureListener { e ->
-                        cont.resumeWithException(e)
-                    }
+            withTimeout(DOWNLOAD_TIMEOUT_MS) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    translator.downloadModelIfNeeded(conditions)
+                        .addOnSuccessListener {
+                            modelReady = true
+                            cont.resume(Unit)
+                        }
+                        .addOnFailureListener { e ->
+                            cont.resumeWithException(e)
+                        }
+                }
             }
         }
     }
@@ -65,11 +68,18 @@ class MlKitTranslator {
         if (!modelReady) {
             ensureModelDownloaded().getOrThrow()
         }
-        suspendCancellableCoroutine { cont ->
-            translator.translate(englishText)
-                .addOnSuccessListener { translated -> cont.resume(translated) }
-                .addOnFailureListener { e -> cont.resumeWithException(e) }
+        withTimeout(TRANSLATE_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                translator.translate(englishText)
+                    .addOnSuccessListener { translated -> cont.resume(translated) }
+                    .addOnFailureListener { e -> cont.resumeWithException(e) }
+            }
         }
+    }
+
+    companion object {
+        private const val DOWNLOAD_TIMEOUT_MS = 45_000L
+        private const val TRANSLATE_TIMEOUT_MS = 8_000L
     }
 
     fun close() {
